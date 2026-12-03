@@ -1,6 +1,8 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
+import { TabBarContext } from "@context/TabBarContext";
 import theme from "@themes";
 import { usePathname, useRouter } from "expo-router";
+import { useContext } from "react";
 import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -16,10 +18,11 @@ function getTitleFromPath(pathname) {
   return "Coffee Rider";
 }
 
-export default function AppHeader() {
+export default function AppHeader({ overlay = false }) {
   const insets = useSafeAreaInsets();
   const pathname = usePathname();
   const router = useRouter();
+  const { setMapHeaderHeight } = useContext(TabBarContext);
 
   const title = getTitleFromPath(pathname);
 
@@ -27,14 +30,17 @@ export default function AppHeader() {
   const hideTitle = ["Map", "Saved Routes", "Groups", "Calendar", "Profile", "Help", "Subscriptions", "Coffee Rider"].includes(title);
 
   return (
-    <View style={[styles.container, { paddingTop: insets.top }]}>
+    <View
+      onLayout={(event) => setMapHeaderHeight(event.nativeEvent.layout.height)}
+      style={[styles.container, { paddingTop: insets.top }, overlay && styles.mapOverlay]}
+    >
       <View style={styles.left}>
         <MaterialCommunityIcons
           name="coffee"
           size={24}
-          color={theme.colors.accentDark}
+          color={overlay ? theme.colors.accentMid : theme.colors.accentDark}
         />
-        <Text style={styles.brand}>Coffee Rider</Text>
+        <Text style={[styles.brand, overlay && styles.mapBrand]}>Coffee Rider</Text>
       </View>
 
       {!hideTitle && (
@@ -50,7 +56,7 @@ export default function AppHeader() {
         <MaterialCommunityIcons
           name="help-circle-outline"
           size={22}
-          color={theme.colors.accentDark}
+          color={overlay ? theme.colors.accentMid : theme.colors.accentDark}
         />
       </TouchableOpacity>
     </View>
@@ -67,6 +73,16 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
   },
+  mapOverlay: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 100,
+    elevation: 10,
+    backgroundColor: `${theme.colors.primaryDark}A6`,
+    borderBottomWidth: 0,
+  },
 
   left: {
     flexDirection: "row",
@@ -78,6 +94,9 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontWeight: "600",
     color: theme.colors.accentDark,
+  },
+  mapBrand: {
+    color: theme.colors.accentMid,
   },
 
   title: {

@@ -177,7 +177,7 @@ function createStyles(isLandscape) {
       top: 60,
       left: 12,
       ...(isLandscape ? { width: screenWidth * 0.35 } : { right: 12 }),
-      backgroundColor: theme.colors.surfaceOverlay || "rgba(15,23,42,0.9)",
+      backgroundColor: `${theme.colors.primaryDark}A6`,
       borderRadius: 14,
       padding: 10,
       zIndex: 2500,

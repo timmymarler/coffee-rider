@@ -1534,7 +1534,7 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
   const [isSelectingAlternative, setIsSelectingAlternative] = useState(false);
   const [followUser, setFollowUser] = useState(false);
   const [persistentTravelledPath, setPersistentTravelledPath] = useState([]); // Separate accumulated travelled path for Follow Me
-  const { setMapActions, setActiveRide } = useContext(TabBarContext);
+  const { setMapActions, setActiveRide, mapHeaderHeight } = useContext(TabBarContext);
   const [showFilters, setShowFilters] = useState(false);
   const [searchInput, setSearchInput] = useState("");   // what user is typing
   const [activeQuery, setActiveQuery] = useState("");   // what we are actually searching
@@ -8621,6 +8621,7 @@ function getStepCompletionThresholds(step = null) {
         </View>
       )}
 
+      <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { top: mapHeaderHeight }]}>
       {/* Mini map showing group members when riding */}
       {(__DEV__ || isTesterBuild) && useTomTomMap && nativeRouteId && userTravelMode !== "bike" && userTravelMode !== "pedestrian" && !activeRide && (
         <Pressable
@@ -8735,7 +8736,7 @@ function getStepCompletionThresholds(step = null) {
                   <MaterialCommunityIcons
                       name={a.icon || "check"}
                       size={22}
-                      color={active ? theme.colors.accentMid : theme.colors.tabBarInactive}
+                      color={active ? theme.colors.accentMid : theme.colors.text}
                     />
                     <Text
                       style={[
@@ -8753,7 +8754,7 @@ function getStepCompletionThresholds(step = null) {
                 style={[styles.iconButton, draftFilters.openNow && styles.iconButtonActive]}
                 onPress={() => setDraftFilters((prev) => ({ ...prev, openNow: !prev.openNow }))}
               >
-                <MaterialCommunityIcons name="clock-check-outline" size={22} color={draftFilters.openNow ? theme.colors.accentMid : theme.colors.tabBarInactive} />
+                <MaterialCommunityIcons name="clock-check-outline" size={22} color={draftFilters.openNow ? theme.colors.accentMid : theme.colors.text} />
                 <Text style={[styles.iconLabel, draftFilters.openNow && styles.iconLabelActive]}>Open Now</Text>
               </TouchableOpacity>
 
@@ -8766,7 +8767,7 @@ function getStepCompletionThresholds(step = null) {
                   ? '#10b981'
                   : isHideVisited
                     ? '#ef4444'
-                    : theme.colors.tabBarInactive;
+                    : theme.colors.text;
                 const visitedLabel = isShowVisited
                   ? 'Visited (Show)'
                   : isHideVisited
@@ -8835,8 +8836,8 @@ function getStepCompletionThresholds(step = null) {
                     <SvgPin
                       icon={c.icon}
                       size={32}
-                      fill={active ? theme.colors.accentMid : theme.colors.tabBarInactive}
-                      circle={active ? theme.colors.accentMid : theme.colors.tabBarInactive}
+                      fill={active ? theme.colors.accentMid : theme.colors.text}
+                      circle={active ? theme.colors.accentMid : theme.colors.text}
                       stroke={active ? theme.colors.primaryDark : theme.colors.primaryDark}
                     />
 
@@ -8876,7 +8877,7 @@ function getStepCompletionThresholds(step = null) {
                     <MaterialCommunityIcons
                       name={AMENITY_ICON_MAP[a.key] || "check"}
                       size={22}
-                      color={active ? theme.colors.accentMid : theme.colors.tabBarInactive}
+                      color={active ? theme.colors.accentMid : theme.colors.text}
                     />
                     <Text
                       style={[
@@ -9729,7 +9730,7 @@ function getStepCompletionThresholds(step = null) {
           </Text>
         </View>
       )}
-
+      </View>
     </View>
   );
 }
@@ -10460,12 +10461,11 @@ const styles = StyleSheet.create({
     right: 12,
     bottom: 100,
     width: 220,
-    //backgroundColor: theme.colors.primaryMid || "rgba(15,23,42,0.8)",
     padding: 12,
     borderRadius: 16,
     zIndex: 3000,
     elevation: 8,
-    backgroundColor: theme.colors.surfaceOverlay || "rgba(15,23,42,0.8)",
+    backgroundColor: `${theme.colors.primaryDark}A6`,
   },
 
   filterSection: {
@@ -10537,7 +10537,7 @@ const styles = StyleSheet.create({
   iconLabel: {
     marginTop: 4,
     fontSize: 11,
-    color: theme.colors.tabBarInactive,
+    color: theme.colors.text,
     textAlign: "center",
   },
 
@@ -10626,12 +10626,12 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "rgba(0,0,0,0.45)",
+    backgroundColor: "transparent",
   },
 
   pointMenu: {
     width: "80%",
-    backgroundColor: theme.colors.primaryMid,
+    backgroundColor: `${theme.colors.primaryDark}A6`,
     borderRadius: 14,
     padding: 14,
     elevation: 8,
@@ -10646,7 +10646,7 @@ const styles = StyleSheet.create({
   },
 
   pointMenuText: {
-    color: theme.colors.textMuted,
+    color: theme.colors.text,
     fontSize: 18,
     fontWeight: "500",
     flex: 1,
@@ -10660,10 +10660,9 @@ const styles = StyleSheet.create({
   },
 
   pointMenuCancelText: {
-    color: theme.colors.textMuted,
+    color: theme.colors.text,
     fontSize: 15,
     textAlign: "center",
-    opacity: 0.8,
   },
 
   refreshMenuOverlay: {

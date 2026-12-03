@@ -12,6 +12,8 @@ export const TabBarContext = createContext({
   // Map state
   activeRide: null,
   setActiveRide: () => {},
+  mapHeaderHeight: 0,
+  setMapHeaderHeight: () => {},
 
   // NEW: map remount trigger
   reloadMap: () => {},
@@ -22,6 +24,7 @@ export function TabBarProvider({ children }) {
   const [hidden, setHidden] = useState(false);
   const [mapActions, setMapActions] = useState(null);
   const [activeRide, setActiveRide] = useState(null);
+  const [mapHeaderHeight, setMapHeaderHeight] = useState(0);
 
   // NEW
   const [mapReloadKey, setMapReloadKey] = useState(0);
@@ -44,6 +47,8 @@ export function TabBarProvider({ children }) {
         setMapActions,
         activeRide,
         setActiveRide,
+        mapHeaderHeight,
+        setMapHeaderHeight,
 
         // NEW
         reloadMap,

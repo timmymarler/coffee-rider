@@ -57,8 +57,8 @@ export function SearchBar({
               }
             }}
             placeholder="Search places…"
-            placeholderTextColor={'#635021'}
-            style={[styles.searchInput, { color: theme.colors.tabBarInactive }]}
+            placeholderTextColor={theme.colors.textMuted}
+            style={[styles.searchInput, { color: theme.colors.text }]}
             returnKeyType="search"
             clearButtonMode="while-editing"
           />
@@ -91,7 +91,7 @@ export function SearchBar({
           <Ionicons
             name="options"
             size={28}
-            color={filtersActive ? theme.colors.accentMid : theme.colors.tabBarInactive}
+            color={filtersActive ? theme.colors.accentMid : theme.colors.text}
           />
         </TouchableOpacity>
 
@@ -105,7 +105,7 @@ export function SearchBar({
             <MaterialCommunityIcons
               name="shuffle-variant"
               size={28}
-              color={routeTypeActive ? theme.colors.accentMid : theme.colors.tabBarInactive}
+              color={routeTypeActive ? theme.colors.accentMid : theme.colors.text}
             />
           </TouchableOpacity>
         )}
@@ -134,7 +134,7 @@ function createStyles(theme, isLandscape) {
       flex: 1,
       flexDirection: "row",
       alignItems: "center",
-      backgroundColor: theme.colors.primaryDark,
+      backgroundColor: `${theme.colors.primaryDark}A6`,
       paddingHorizontal: 16,
       paddingVertical: 14,
       borderRadius: 12,
@@ -157,7 +157,7 @@ function createStyles(theme, isLandscape) {
       borderRadius: 12,
       alignItems: "center",
       justifyContent: "center",
-      backgroundColor: theme.colors.primaryDark,
+      backgroundColor: `${theme.colors.primaryDark}A6`,
       shadowColor: theme.colors.accentMid,
       shadowOpacity: 0.2,
       shadowRadius: 6,

@@ -73,8 +73,8 @@ function FloatingTabBar({ state }) {
     }).start();
   }, [hidden]);
 
-  const activeColor = theme.colors.accentDark;
-  const inactiveColor = theme.colors.tabBarInactive;
+  const activeColor = isMapScreen ? theme.colors.accentMid : theme.colors.accentDark;
+  const inactiveColor = isMapScreen ? theme.colors.text : theme.colors.tabBarInactive;
 
   const tabs = [
     { name: "map", icon: "map", disabled: !canAccessMap },
@@ -104,17 +104,17 @@ function FloatingTabBar({ state }) {
           height: 56,
           flexDirection: "row",
         }),
-        backgroundColor: theme.colors.primaryDark,
+        backgroundColor: isMapScreen ? `${theme.colors.primaryDark}A6` : theme.colors.primaryDark,
         borderRadius: isLandscape ? 20 : 28,
         justifyContent: "space-around",
         alignItems: "center",
         paddingHorizontal: isLandscape ? 8 : 18,
         paddingVertical: isLandscape ? 12 : 0,
         shadowColor: theme.colors.shadow,
-        shadowOpacity: 0.12,
+        shadowOpacity: isMapScreen ? 0 : 0.12,
         shadowRadius: 8,
         shadowOffset: { width: 0, height: 3 },
-        elevation: 6,
+        elevation: isMapScreen ? 0 : 6,
       }}
     >
       {tabs.map((tab, index) => {
@@ -122,11 +122,11 @@ function FloatingTabBar({ state }) {
         const isDisabled = tab.disabled === true;
         const isProfileTab = tab.name === "profile";
         const baseColor = isDisabled
-          ? theme.colors.primaryMid
+          ? (isMapScreen ? theme.colors.tabBarInactive : theme.colors.primaryMid)
           : isFocused
             ? activeColor
             : inactiveColor;
-        const color = isProfileTab && user && isFocused ? theme.colors.accentDark : baseColor;
+        const color = isProfileTab && user && isFocused && !isMapScreen ? theme.colors.accentDark : baseColor;
 
         return (
           <TouchableOpacity
@@ -141,7 +141,7 @@ function FloatingTabBar({ state }) {
               justifyContent: "center",
               paddingVertical: isLandscape ? 0 : 6,
               paddingHorizontal: isLandscape ? 6 : 0,
-              opacity: isDisabled ? 0.6 : 1,
+              opacity: isDisabled && !isMapScreen ? 0.6 : 1,
             }}
           >
             <View
@@ -202,7 +202,8 @@ function FloatingTabBar({ state }) {
             <MaterialCommunityIcons
               name="crosshairs-gps"
               size={28}
-              color={activeRide ? theme.colors.danger : "#2196F3"}
+              color={activeRide ? "#E86A64" : "#55C8FF"}
+              style={{ textShadowColor: "rgba(0, 0, 0, 0.9)", textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 2 }}
             />
           </TouchableOpacity>
 
@@ -234,10 +235,11 @@ function FloatingTabBar({ state }) {
               <MaterialCommunityIcons
                 name={"navigation-variant"}
                 size={28}
+                style={{ textShadowColor: "rgba(0, 0, 0, 0.9)", textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 2 }}
                 color={
                   mapActions?.isFollowing?.()
-                    ? theme.colors.danger
-                    : "#2196F3"
+                    ? "#E86A64"
+                    : "#55C8FF"
                 }
               />
             </TouchableOpacity>
@@ -290,7 +292,11 @@ function FloatingTabBar({ state }) {
 
 
 function ThemeAwareLayoutContent() {
-  const { user, profile } = useContext(AuthContext);
+  const { user, profile, role, loading, emailVerified } = useContext(AuthContext);
+  const pathname = usePathname();
+  const showMapHeader = !loading && user && (!EMAIL_VERIFICATION_ENFORCED || emailVerified) &&
+    (!MANDATORY_SUBSCRIPTION_REQUIRED || ['pro', 'admin', 'place-owner'].includes(role)) &&
+    (pathname === '/map' || pathname.startsWith('/map/'));
 
   return (
     <ThemeProvider userProfile={profile} userId={user?.uid}>
@@ -298,7 +304,7 @@ function ThemeAwareLayoutContent() {
         <RoutingPreferencesProvider brand="rider" profileRoutingTheme={profile?.routingTheme}>
           <TabBarProvider>
             <WaypointsProvider>
-              <AppHeader />
+              <AppHeader overlay={Boolean(showMapHeader)} />
               <LayoutContent />
             </WaypointsProvider>
           </TabBarProvider>

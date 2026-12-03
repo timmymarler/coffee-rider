@@ -131,14 +131,14 @@ const styles = StyleSheet.create({
   overlay: {
     flex: 1,
     justifyContent: "flex-end",
-    backgroundColor: "rgba(0, 0, 0, 0.5)",
+    backgroundColor: "transparent",
   },
   sheet: {
     maxHeight: "82%",
     paddingHorizontal: theme.spacing.lg,
     paddingTop: theme.spacing.lg,
     paddingBottom: theme.spacing.lg,
-    backgroundColor: theme.colors.surface,
+    backgroundColor: `${theme.colors.primaryDark}A6`,
     borderTopLeftRadius: theme.radius.xl,
     borderTopRightRadius: theme.radius.xl,
   },
@@ -171,7 +171,7 @@ const styles = StyleSheet.create({
     gap: 6,
     padding: 4,
     borderRadius: theme.radius.md,
-    backgroundColor: theme.colors.primaryDark,
+    backgroundColor: "transparent",
   },
   segment: {
     flex: 1,
@@ -193,7 +193,7 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.accentMid,
   },
   segmentText: {
-    color: theme.colors.textMuted,
+    color: theme.colors.text,
     fontSize: 13,
     fontWeight: "600",
   },
