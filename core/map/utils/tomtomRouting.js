@@ -446,8 +446,8 @@ export async function fetchTomTomRoute(origin, destination, waypoints = [], vehi
     windingness = routeConfig.windingness || null;
   }
   
-  // Override with custom values if this is a custom route type
-  if (routeTypeId === "custom") {
+  // Curvy and legacy custom routes share the same preference controls.
+  if (routeTypeId === "curvy" || routeTypeId === "custom") {
     hilliness = customHilliness || hilliness;
     windingness = customWindingness || windingness;
   }

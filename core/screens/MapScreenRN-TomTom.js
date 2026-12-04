@@ -12,7 +12,7 @@ import { canUseGooglePlacesAccess } from "@core/google/googlePlacesAccess";
 import MapView, { Marker, Polyline } from "@core/map/nativeMaps";
 import { getSdkRoundaboutPanel } from "@core/map/sdkRoundaboutPanel";
 import TomTomEmbeddedMap from "@core/map/tomtomEmbeddedMap";
-import { getNativeTomTomRoute, initializeTomTomNavigation, isTomTomTesterBuild, setTomTomVoiceEnabled, simulateTomTomDetour, startTomTomNavigation, stopTomTomNavigation, subscribeTomTomNavigation } from "@core/map/tomtomNavigationSdk";
+import { getNativeTomTomRoute, hasNativeTomTomRoute, initializeTomTomNavigation, isTomTomTesterBuild, setTomTomVoiceEnabled, simulateTomTomDetour, startTomTomNavigation, stopTomTomNavigation, subscribeTomTomNavigation } from "@core/map/tomtomNavigationSdk";
 import { debugLog } from "@core/utils/debugLog";
 import { incMetric } from "@core/utils/devMetrics";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -302,6 +302,8 @@ import { classifyPoi } from "../map/classify/classifyPois";
 import { applyFilters } from "../map/filters/applyFilters";
 /* Ready for routing */
 import MapRouteTypeSelector from "@core/components/routing/MapRouteTypeSelector";
+import RoundTripOptions from "@core/components/routing/RoundTripOptions";
+import { getRoundTripRouteState, planRoundTrips, restoreRoundTripRoute } from "@core/map/roundTrip";
 import { decode } from "@mapbox/polyline";
 import { SearchBar } from "../map/components/SearchBar";
 
@@ -1071,7 +1073,9 @@ function simplifyPolyline(points, tolerance = 0.00005) {
       Math.pow(end.latitude - start.latitude, 2)
     );
     
-    const distance = num / den;
+    const distance = den === 0
+      ? Math.hypot(p.latitude - start.latitude, p.longitude - start.longitude)
+      : num / den;
 
     if (distance > maxDistance) {
       maxDistance = distance;
@@ -1532,6 +1536,11 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
   const [routeMeta, setRouteMeta] = useState(null);
   const [routeAlternatives, setRouteAlternatives] = useState([]);
   const [isSelectingAlternative, setIsSelectingAlternative] = useState(false);
+  const [selectedRoundTripId, setSelectedRoundTripId] = useState(null);
+  const [roundTripStart, setRoundTripStart] = useState(null);
+  const [isPlanningRoundTrip, setIsPlanningRoundTrip] = useState(false);
+  const pendingRoundTripStartRef = useRef(null);
+  const roundTripPlanningRef = useRef(false);
   const [followUser, setFollowUser] = useState(false);
   const [persistentTravelledPath, setPersistentTravelledPath] = useState([]); // Separate accumulated travelled path for Follow Me
   const { setMapActions, setActiveRide, mapHeaderHeight } = useContext(TabBarContext);
@@ -5899,6 +5908,7 @@ function getStepCompletionThresholds(step = null) {
   function clearRoute() {
     console.log('[clearRoute] Clearing route');
     setRouteAlternatives([]);
+    setSelectedRoundTripId(null);
     setNativeRouteId(null);
     setSdkProgress(null);
     setSdkInstruction(null);
@@ -7009,7 +7019,160 @@ function getStepCompletionThresholds(step = null) {
     return true;
   }
 
+  function applyRoundTripAlternative(alternative, settings) {
+    const { itinerary, result } = alternative.roundTrip;
+    const simplified = simplifyPolyline(result.polyline, 0.00001).filter(
+      point => point && Number.isFinite(point.latitude) && Number.isFinite(point.longitude),
+    );
+    if (simplified.length < 2) throw new Error('Route data was incomplete.');
+    const { start, destination, waypoints: routeWaypoints } = getRoundTripRouteState(itinerary, settings.startTitle);
+    const distance = result.distanceMeters ?? result.distance;
+
+    skipNextRebuildRef.current = true;
+    lastWaypoints.current = routeWaypoints;
+    lastManualStartPointRef.current = start;
+    lastRouteBuildLocationRef.current = normalizeCoord(userLocation);
+    lastRoutePreferencesRef.current = JSON.stringify({
+      routeType: 'curvy', hilliness: settings.hilliness, windingness: settings.windingness, avoids: avoidOptions,
+    });
+    restoreRoutingPreferences({
+      theme: currentTheme, travelMode: 'motorcycle', routeType: 'curvy',
+      customHilliness: settings.hilliness, customWindingness: settings.windingness, avoidOptions,
+    });
+    clearWaypoints();
+    routeWaypoints.forEach(addWaypoint);
+    isLoadingSavedRouteRef.current = false;
+    setCurrentLoadedRouteId(null);
+    setViewedRideId(null);
+    setPendingRidePolyline(null);
+    setPreserveLoadedRouteForNextRide(false);
+    setIsHomeDestination(false);
+    setPersistentTravelledPath([]);
+    arrivalPolylineLockRef.current = false;
+    setHidePolylines(false);
+    setManualStartPoint(start);
+    setRouteDestination(destination);
+    setRouteClearedByUser(false);
+    setRoutingActive(true);
+    setHasArrivedAtDestination(false);
+    setSelectedRoundTripId(alternative.id);
+    setNativeRouteId(result.nativeRouteId || null);
+    setSdkProgress(null);
+    setSdkInstruction(null);
+    setRouteCoordsWithFlush(simplified, { distance, steps: result.steps ?? [] });
+    setRouteMeta({ distanceMeters: distance, durationSeconds: result.durationSeconds ?? result.duration, speedLimits: result.speedLimits ?? [] });
+    setLastEncodedPolyline(result.polyline);
+    setCurrentStepIndex(0);
+    stepProgressRef.current = { lastStepIdx: 0, lastDistToEnd: Infinity, lastProgressMeters: 0, closestStepEndDistance: Infinity };
+    routeFittedRef.current = true;
+    setRouteFitRequestId(id => id + 1);
+    mapRef.current?.fitToCoordinates(simplified, { edgePadding: { top: 80, right: 80, bottom: 150, left: 80 }, animated: true });
+  }
+
+  function openRoundTripOptions(point) {
+    if (userTravelMode !== 'motorcycle' || followUser || activeRide) return;
+    if (!requireAdvancedRoutingAccess('create round trips')) return;
+    const coordinate = normalizeCoord(point);
+    if (!coordinate) {
+      Alert.alert('Round trip', 'Unable to find the selected starting point.');
+      return;
+    }
+    const start = { ...coordinate, title: point?.title || point?.name || point?.geocodeResult || 'Round trip start' };
+    if (Platform.OS === 'ios') pendingRoundTripStartRef.current = start;
+    else setRoundTripStart(start);
+    closeMarkerMenu();
+    closeAddPointMenu();
+  }
+
+  function showPendingRoundTripOptions() {
+    if (!pendingRoundTripStartRef.current) return;
+    setRoundTripStart(pendingRoundTripStartRef.current);
+    pendingRoundTripStartRef.current = null;
+  }
+
+  async function createRoundTrip(settings) {
+    if (!roundTripStart || roundTripPlanningRef.current) return;
+    if (!networkStatus.isOnline) {
+      Alert.alert('Round trip', 'An internet connection is required to plan a round trip.');
+      return;
+    }
+    roundTripPlanningRef.current = true;
+    setIsPlanningRoundTrip(true);
+    try {
+      const routeLimit = await enforceDailyRoutePlanLimit();
+      if (!routeLimit) return;
+      const requestId = ++routeRequestId.current;
+      const { routes, errors } = await planRoundTrips({
+        origin: roundTripStart, distance: settings.distance, unit: distanceUnits, direction: settings.direction,
+        hilliness: settings.hilliness, windingness: settings.windingness, avoidOptions, routeTypeMap, fetchRoute,
+      });
+      if (requestId !== routeRequestId.current) return;
+      if (!routes.length) throw new Error('No round trips could be planned from this location. Try another location or distance.');
+      const routeSettings = { ...settings, startTitle: roundTripStart.title };
+      const alternatives = routes.map(route => ({
+        id: route.id, label: route.label, nativeRouteId: route.result.nativeRouteId || null,
+        distance: route.result.distanceMeters ?? route.result.distance,
+        duration: route.result.durationSeconds ?? route.result.duration,
+        roundTrip: route, roundTripSettings: routeSettings,
+      }));
+      alternatives[0] = await prepareRoundTripAlternative(alternatives[0]);
+      if (requestId !== routeRequestId.current) return;
+      applyRoundTripAlternative(alternatives[0], routeSettings);
+      setRouteAlternatives(alternatives);
+      setRoundTripStart(null);
+      if (errors.length) Alert.alert('Round trip', `Only ${routes.length} of 3 routes could be planned. Try another location or distance for more options.`);
+    } catch (error) {
+      Alert.alert('Round trip', error.message || 'Unable to plan round trips. Please try again.');
+    } finally {
+      roundTripPlanningRef.current = false;
+      setIsPlanningRoundTrip(false);
+    }
+  }
+
+  async function prepareRoundTripAlternative(alternative) {
+    if (Platform.OS !== 'android') return alternative;
+    const route = await restoreRoundTripRoute(alternative.roundTrip, {
+      hilliness: alternative.roundTripSettings.hilliness,
+      windingness: alternative.roundTripSettings.windingness,
+      avoidOptions, routeTypeMap, fetchRoute, hasNativeRoute: hasNativeTomTomRoute,
+    });
+    return {
+      ...alternative,
+      roundTrip: route,
+      nativeRouteId: route.result.nativeRouteId || null,
+      distance: route.result.distanceMeters ?? route.result.distance,
+      duration: route.result.durationSeconds ?? route.result.duration,
+    };
+  }
+
+  function confirmRoundTrip(settings) {
+    if (!routeCoords.length && !hasRouteIntent) {
+      createRoundTrip(settings);
+      return;
+    }
+    Alert.alert('Replace route?', 'Creating a round trip will replace your current route.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Replace', onPress: () => createRoundTrip(settings) },
+    ]);
+  }
+
   async function selectTomTomAlternative(alternative) {
+    if (alternative?.roundTrip) {
+      if (alternative.id === selectedRoundTripId || isSelectingAlternative) return;
+      setIsSelectingAlternative(true);
+      const requestId = ++routeRequestId.current;
+      try {
+        const prepared = await prepareRoundTripAlternative(alternative);
+        if (requestId !== routeRequestId.current) return;
+        applyRoundTripAlternative(prepared, prepared.roundTripSettings);
+        setRouteAlternatives(current => current.map(item => item.id === prepared.id ? prepared : item));
+      } catch (error) {
+        Alert.alert('Round trip', error.message || 'Unable to select this route.');
+      } finally {
+        setIsSelectingAlternative(false);
+      }
+      return;
+    }
     if (!alternative?.nativeRouteId || alternative.nativeRouteId === nativeRouteId || isSelectingAlternative) return;
     setIsSelectingAlternative(true);
     try {
@@ -7460,10 +7623,12 @@ function getStepCompletionThresholds(step = null) {
         return;
       }
       const requestId = ++routeRequestId.current;
+      const startAlreadyReached = waypoints[0]?.source === 'round-trip-start' && isSameRoutePoint(waypoints[0], userLocation, START_WAYPOINT_AUTO_SKIP_DISTANCE_METERS);
+      if (startAlreadyReached) markWaypointVisited(0);
       const built = await mapRoute({
         origin: userLocation,
         destination,
-        waypoints,
+        waypoints: startAlreadyReached ? waypoints.slice(1) : waypoints,
         travelMode: userTravelMode,
         routeType: userRouteType,
         avoidMotorways,
@@ -9134,7 +9299,7 @@ function getStepCompletionThresholds(step = null) {
           style={{ position: "absolute", left: 0, right: 0, bottom: saveButtonBottom + 56, zIndex: 2400 }}
         >
           {routeAlternatives.map((alternative) => {
-            const selected = alternative.nativeRouteId === nativeRouteId;
+            const selected = alternative.roundTrip ? alternative.id === selectedRoundTripId : alternative.nativeRouteId === nativeRouteId;
             const minutes = Number.isFinite(Number(alternative.duration))
               ? `${Math.round(Number(alternative.duration) / 60)} min`
               : "ETA unavailable";
@@ -9143,7 +9308,7 @@ function getStepCompletionThresholds(step = null) {
               : "Distance unavailable";
             return (
               <Pressable
-                key={alternative.nativeRouteId}
+                key={alternative.id || alternative.nativeRouteId}
                 accessibilityRole="button"
                 accessibilityState={{ selected, disabled: isSelectingAlternative }}
                 accessibilityLabel={`${alternative.label}, ${distance}, ${minutes}${selected ? ', selected' : ''}`}
@@ -9268,7 +9433,7 @@ function getStepCompletionThresholds(step = null) {
       )}
 
       {/* Marker long press menu - just routing options, no "Add new place" */}
-      <Modal visible={showMarkerMenu} transparent animationType="fade">
+      <Modal visible={showMarkerMenu} transparent animationType="fade" onDismiss={showPendingRoundTripOptions}>
         <View style={styles.pointMenuOverlay}>
           <View style={styles.pointMenu}>
             <Pressable
@@ -9339,6 +9504,12 @@ function getStepCompletionThresholds(step = null) {
               <Text style={styles.pointMenuText}>Add as destination</Text>
             </Pressable>
 
+            {userTravelMode === 'motorcycle' && !followUser && !activeRide && (
+              <Pressable accessibilityRole="button" onPress={() => openRoundTripOptions(pendingMarker)} style={styles.pointMenuItem}>
+                <MaterialCommunityIcons name="map-marker-path" size={26} color={theme.colors.accentMid} style={{ marginRight: 12 }} />
+                <Text style={styles.pointMenuText}>Create Round Trip</Text>
+              </Pressable>
+            )}
             <Pressable
               onPress={closeMarkerMenu}
               style={({ pressed }) => [
@@ -9352,7 +9523,7 @@ function getStepCompletionThresholds(step = null) {
         </View>
       </Modal>
 
-      <Modal visible={showAddPointMenu} transparent animationType="fade">
+      <Modal visible={showAddPointMenu} transparent animationType="fade" onDismiss={showPendingRoundTripOptions}>
         <View style={styles.pointMenuOverlay}>
           <View style={styles.pointMenu}>
             {/* Show "Add new place here" if no route and user can create places */}
@@ -9435,6 +9606,12 @@ function getStepCompletionThresholds(step = null) {
               <Text style={styles.pointMenuText}>Add as destination</Text>
             </Pressable>
 
+            {userTravelMode === 'motorcycle' && !followUser && !activeRide && (
+              <Pressable accessibilityRole="button" onPress={() => openRoundTripOptions(pendingMapPoint)} style={styles.pointMenuItem}>
+                <MaterialCommunityIcons name="map-marker-path" size={26} color={theme.colors.accentMid} style={{ marginRight: 12 }} />
+                <Text style={styles.pointMenuText}>Create Round Trip</Text>
+              </Pressable>
+            )}
             <Pressable
               onPress={closeAddPointMenu}
               style={({ pressed }) => [
@@ -9720,6 +9897,14 @@ function getStepCompletionThresholds(step = null) {
       <MapRouteTypeSelector
         visible={showRouteTypeSelector}
         onClose={() => setShowRouteTypeSelector(false)}
+      />
+      <RoundTripOptions
+        visible={Boolean(roundTripStart)}
+        unit={distanceUnits}
+        startTitle={roundTripStart?.title}
+        loading={isPlanningRoundTrip}
+        onClose={() => setRoundTripStart(null)}
+        onCreate={confirmRoundTrip}
       />
 
       {/* First-load tip for free users */}
