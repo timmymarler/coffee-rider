@@ -67,16 +67,20 @@ export default function RideInvitePrompt() {
       if (accept) {
         await acceptRideInvite(invite, user);
         setPreserveLoadedRouteForNextRide(true);
-        await createActiveRide({ user, rideId: invite.routeId, groupId: invite.groupId, routeName: invite.routeName });
-        await markRideInviteAccepted(invite);
         setPendingSavedRouteId(invite.routeId);
         setEnableFollowMeAfterLoad(true);
+        await createActiveRide({ user, rideId: invite.routeId, groupId: invite.groupId, routeName: invite.routeName });
+        await markRideInviteAccepted(invite);
         router.push("/map");
       } else {
         await declineRideInvite(invite);
       }
     } catch (error) {
-      if (accept) setPreserveLoadedRouteForNextRide(false);
+      if (accept) {
+        setPreserveLoadedRouteForNextRide(false);
+        setPendingSavedRouteId(null);
+        setEnableFollowMeAfterLoad(false);
+      }
       Alert.alert(accept ? "Couldn't join ride" : "Couldn't dismiss invitation", error?.message || "Please try again.");
     } finally {
       setWorkingInviteId(null);

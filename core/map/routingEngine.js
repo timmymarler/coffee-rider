@@ -114,7 +114,8 @@ export async function fetchRoute({
       customHilliness,
       customWindingness,
       avoidMotorways,
-      vehicleHeading
+      vehicleHeading,
+      avoidOptions
     );
   }
 

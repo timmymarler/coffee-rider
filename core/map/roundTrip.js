@@ -1,6 +1,22 @@
 const EARTH_RADIUS_METERS = 6371000;
 const DIRECTION_BEARINGS = { N: 0, E: 90, S: 180, W: 270 };
 
+export function isRoundTripStart(waypoint) {
+  return waypoint?.source === 'round-trip-start';
+}
+
+export function isRoundTripWaypoint(waypoint) {
+  return isRoundTripStart(waypoint) || waypoint?.source === 'round-trip';
+}
+
+export function getStartWaypointArrivalDistance(waypoint, defaultDistance) {
+  return isRoundTripStart(waypoint) ? 20 : defaultDistance;
+}
+
+export function needsRoundTripStartApproach(waypoint, distanceMeters) {
+  return isRoundTripStart(waypoint) && (!Number.isFinite(distanceMeters) || distanceMeters > 20);
+}
+
 function hasRouteGeometry(polyline) {
   if (!Array.isArray(polyline) || polyline.length < 2) return false;
   if (polyline.some(point =>
@@ -75,7 +91,7 @@ export async function planRoundTrips({ origin, distance, unit, direction, hillin
         routeTypeMap,
         customHilliness: hilliness,
         customWindingness: windingness,
-        avoidOptions,
+        avoidOptions: { ...avoidOptions, alreadyUsedRoads: true },
         avoidMotorways: Boolean(avoidOptions?.motorways),
         useCache: false,
         includeAlternatives: false,
@@ -104,7 +120,7 @@ export async function restoreRoundTripRoute(route, { hilliness, windingness, avo
     routeTypeMap,
     customHilliness: hilliness,
     customWindingness: windingness,
-    avoidOptions,
+    avoidOptions: { ...avoidOptions, alreadyUsedRoads: true },
     avoidMotorways: Boolean(avoidOptions?.motorways),
     useCache: false,
     includeAlternatives: false,

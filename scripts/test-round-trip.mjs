@@ -3,10 +3,58 @@ import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 
 const source = fs.readFileSync(new URL('../core/map/roundTrip.js', import.meta.url), 'utf8');
-const { createRoundTripItineraries, getRoundTripRouteState, planRoundTrips, restoreRoundTripRoute } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const { createRoundTripItineraries, getRoundTripRouteState, getStartWaypointArrivalDistance, isRoundTripStart, isRoundTripWaypoint, needsRoundTripStartApproach, planRoundTrips, restoreRoundTripRoute } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 const tomtomRouting = fs.readFileSync(new URL('../core/map/utils/tomtomRouting.js', import.meta.url), 'utf8');
 assert.match(tomtomRouting, /routeTypeId === "curvy" \|\| routeTypeId === "custom"/);
+const avoidUsedSource = tomtomRouting.match(/if \(avoidOptions\?\.alreadyUsedRoads\) \{\s*params\.append\("avoid", "alreadyUsedRoads"\);\s*\}/);
+assert.ok(avoidUsedSource, 'iOS REST request supports avoiding used roads');
+const appendAvoid = new Function('avoidOptions', 'params', avoidUsedSource[0]);
+const params = new URLSearchParams();
+appendAvoid({ alreadyUsedRoads: true }, params);
+appendAvoid(null, params);
+assert.deepEqual(params.getAll('avoid'), ['alreadyUsedRoads']);
+const nativeModule = fs.readFileSync(new URL('../android/app/src/main/java/com/timmy/marler/coffeerider/TomTomNavigationModule.kt', import.meta.url), 'utf8');
+assert.match(nativeModule, /"alreadyUsedRoads" to AvoidType\.AlreadyUsedRoads/);
+const bridgeSource = fs.readFileSync(new URL('../core/map/tomtomNavigationSdk.js', import.meta.url), 'utf8');
+const planBridgeSource = bridgeSource.match(/export async function planTomTomRoute\([\s\S]*?\n\}\n\nfunction routeAlternativesFor/);
+assert.ok(planBridgeSource, 'Native routing bridge exists');
+const nativeAvoidCalls = [];
+const planBridge = new Function('nativeModule', 'initializeTomTomNavigation', `${planBridgeSource[0].replace('export async function', 'async function').replace(/\nfunction routeAlternativesFor$/, '')}; return planTomTomRoute;`)(
+  { planRoute: async (...args) => { nativeAvoidCalls.push(args[7]); return { polyline: [] }; } },
+  async () => {},
+);
+await planBridge({ origin: {}, destination: {}, avoidOptions: { alreadyUsedRoads: true }, includeAlternatives: false });
+await planBridge({ origin: {}, destination: {}, avoidOptions: {}, includeAlternatives: false });
+assert.deepEqual(nativeAvoidCalls, [['alreadyUsedRoads'], []]);
+const routingEngine = fs.readFileSync(new URL('../core/map/routingEngine.js', import.meta.url), 'utf8');
+assert.match(routingEngine, /avoidMotorways,\s*vehicleHeading,\s*avoidOptions\s*\)/);
+const cacheSource = fs.readFileSync(new URL('../core/utils/routeCache.js', import.meta.url), 'utf8');
+assert.match(cacheSource, /"ferries", "alreadyUsedRoads"/);
+const cacheKeySource = cacheSource.match(/function generateCacheKey\([\s\S]*?\n\}/);
+assert.ok(cacheKeySource, 'Route cache key generator exists');
+const cacheKey = new Function(`const CACHE_KEY_PREFIX = 'route_'; ${cacheKeySource[0]}; return generateCacheKey;`)();
+const cacheOrigin = { latitude: 52.1, longitude: -0.5 };
+const cacheDestination = { latitude: 52.2, longitude: -0.6 };
+const ordinaryKey = cacheKey(cacheOrigin, cacheDestination, [], 'curvy', 'motorcycle', false, {});
+const roundTripKey = cacheKey(cacheOrigin, cacheDestination, [], 'curvy', 'motorcycle', false, { avoidOptions: { alreadyUsedRoads: true } });
+assert.notEqual(ordinaryKey, roundTripKey, 'Routes with used-road avoidance must not reuse ordinary cached routes');
+assert.equal(ordinaryKey, cacheKey(cacheOrigin, cacheDestination, [], 'curvy', 'motorcycle', false, { avoidOptions: {} }));
 const screen = fs.readFileSync(new URL('../core/screens/MapScreenRN-TomTom.js', import.meta.url), 'utf8');
+assert.match(screen, /intermediates\.some\(isRoundTripWaypoint\)/);
+assert.match(screen, /if \(isSavedRouteStart\(nextEntry\.waypoint\) \|\| isRoundTripWaypoint\(nextEntry\.waypoint\)/);
+assert.match(screen, /setPreserveLoadedRouteForNextRide\(!needsStart\)/);
+assert.equal(isRoundTripStart({ source: 'round-trip-start' }), true);
+assert.equal(isRoundTripStart({ source: 'round-trip' }), false);
+assert.equal(isRoundTripWaypoint({ source: 'round-trip-start' }), true);
+assert.equal(isRoundTripWaypoint({ source: 'round-trip' }), true);
+assert.equal(isRoundTripWaypoint({ source: 'manual' }), false);
+assert.equal(getStartWaypointArrivalDistance({ source: 'round-trip-start' }, 180), 20);
+assert.equal(getStartWaypointArrivalDistance({ source: 'manual-start' }, 180), 180);
+assert.equal(needsRoundTripStartApproach({ source: 'round-trip-start' }, 1000), true);
+assert.equal(needsRoundTripStartApproach({ source: 'round-trip-start' }, 100), true);
+assert.equal(needsRoundTripStartApproach({ source: 'round-trip-start' }, 20), false);
+assert.equal(needsRoundTripStartApproach({ source: 'round-trip-start' }, null), true);
+assert.equal(needsRoundTripStartApproach({ source: 'manual-start' }, 1000), false);
 const simplifierSource = screen.match(/function simplifyPolyline\(points, tolerance = 0\.00005\) \{[\s\S]*?\n\}/);
 assert.ok(simplifierSource, 'Map route simplifier exists');
 const simplifyPolyline = new Function(`${simplifierSource[0]}; return simplifyPolyline;`)();
@@ -76,6 +124,7 @@ for (const request of requests) {
   assert.equal(request.customHilliness, 'high');
   assert.equal(request.customWindingness, 'low');
   assert.equal(request.avoidMotorways, true);
+  assert.deepEqual(request.avoidOptions, { motorways: true, alreadyUsedRoads: true });
   assert.equal(request.includeAlternatives, false);
   assert.equal(request.useCache, false);
 }
@@ -119,6 +168,7 @@ const restored = await restoreRoundTripRoute(nativeRoute, {
     assert.deepEqual(request.waypoints, nativeRoute.itinerary.waypoints);
     assert.equal(request.customHilliness, 'high');
     assert.equal(request.customWindingness, 'low');
+    assert.deepEqual(request.avoidOptions, { motorways: true, alreadyUsedRoads: true });
     return { nativeRouteId: 'fresh', polyline: [request.origin, ...request.waypoints, request.destination] };
   },
 });

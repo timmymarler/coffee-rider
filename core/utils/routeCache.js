@@ -32,7 +32,7 @@ function generateCacheKey(startPoint, endPoint, waypoints, routeType, travelMode
   // Use a simple hash-like key combining all parameters
   // Include travelMode to ensure different vehicle types don't share cached routes
   const avoids = routeOptions.avoidOptions || {};
-  const avoidBits = ["motorways", "tollRoads", "unpavedRoads", "ferries"]
+  const avoidBits = ["motorways", "tollRoads", "unpavedRoads", "ferries", "alreadyUsedRoads"]
     .map((key, index) => (avoids[key] ?? (key === "motorways" && avoidMotorways)) ? 1 << index : 0)
     .reduce((value, bit) => value | bit, 0);
   const key = `${roundCoord(startPoint)}_${roundCoord(endPoint)}_${routeType || 'default'}_${travelMode || 'car'}_hill${routeOptions.customHilliness || 'normal'}_wind${routeOptions.customWindingness || 'normal'}_avoid${avoidBits}_wp${waypoints?.length || 0}_${waypointStr}`;

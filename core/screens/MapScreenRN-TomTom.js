@@ -303,7 +303,8 @@ import { applyFilters } from "../map/filters/applyFilters";
 /* Ready for routing */
 import MapRouteTypeSelector from "@core/components/routing/MapRouteTypeSelector";
 import RoundTripOptions from "@core/components/routing/RoundTripOptions";
-import { getRoundTripRouteState, planRoundTrips, restoreRoundTripRoute } from "@core/map/roundTrip";
+import { getRoundTripRouteState, getStartWaypointArrivalDistance, isRoundTripStart, isRoundTripWaypoint, planRoundTrips, restoreRoundTripRoute } from "@core/map/roundTrip";
+import { isSavedRouteStart, isSharedRideReady, needsRouteStartApproach, omitReachedRouteStart, withSavedRouteStart } from "@core/map/routeStart";
 import { decode } from "@mapbox/polyline";
 import { SearchBar } from "../map/components/SearchBar";
 
@@ -369,7 +370,7 @@ const JUNCTION_DISTANCE_ZERO_FALLBACK_METERS = 2;
 const ARRIVAL_ANNOUNCE_DISTANCE_METERS = 35;
 const ARRIVAL_PANEL_DISTANCE_METERS = 45;
 const ARRIVAL_ONROUTE_TOLERANCE_METERS = 30;
-const START_WAYPOINT_AUTO_SKIP_DISTANCE_METERS = 180;
+const START_WAYPOINT_AUTO_SKIP_DISTANCE_METERS = 20;
 const REMAINING_LINE_SWAP_MS = 3500;
 const NEXT_JUNCTION_PREVIEW_MAX_GAP_METERS = 182.88; // 200 yards
 const GENERIC_CONTINUE_REGEX = /^continue\b/i;
@@ -1536,6 +1537,7 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
   const [routeMeta, setRouteMeta] = useState(null);
   const [routeAlternatives, setRouteAlternatives] = useState([]);
   const [isSelectingAlternative, setIsSelectingAlternative] = useState(false);
+  const [pendingLoadedRideId, setPendingLoadedRideId] = useState(null);
   const [selectedRoundTripId, setSelectedRoundTripId] = useState(null);
   const [roundTripStart, setRoundTripStart] = useState(null);
   const [isPlanningRoundTrip, setIsPlanningRoundTrip] = useState(false);
@@ -2290,7 +2292,7 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
         });
     }
     
-    if (rideJustStarted) {
+    if (rideJustStarted && !preserveLoadedRouteForNextRide) {
       // Re-arm Follow Me on shared-ride rejoin and reset camera guards that can
       // remain stale on iOS after ending and restarting a ride.
       clearFollowMeInactivityTimeout();
@@ -2833,6 +2835,8 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
           : remainingEntries.length > 1;
 
         if (!canSkip) break;
+        if (isSavedRouteStart(nextEntry.waypoint) || isRoundTripWaypoint(nextEntry.waypoint) ||
+          (nextEntry.index === 0 && manualStartPoint && isSameRoutePoint(nextEntry.waypoint, manualStartPoint))) break;
         if (!isWaypointBehindHeading(origin, nextEntry.waypoint, activeHeading)) break;
 
         markWaypointVisited(nextEntry.index);
@@ -3451,7 +3455,9 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
         recipients: recipientIds,
       });
 
-      setPreserveLoadedRouteForNextRide(true);
+      const start = manualStartPoint || (isSavedRouteStart(waypoints[0]) ? waypoints[0] : null);
+      const needsStart = needsRouteStartApproach(start, userLocation, distanceBetweenMeters);
+      setPreserveLoadedRouteForNextRide(!needsStart);
       const rideStarted = await startActiveRide(createdRouteId, rideInviteGroupId, routeName);
       if (!rideStarted) {
         setPreserveLoadedRouteForNextRide(false);
@@ -5816,46 +5822,46 @@ function getStepCompletionThresholds(step = null) {
         
         if (rideSnap.exists()) {
           // It's a ride
-          loadSavedRide(rideSnap.data(), pendingSavedRouteId);
-          return;
+          await loadSavedRide(rideSnap.data(), pendingSavedRouteId);
+          return true;
         }
       } catch (error) {
         // If ride check fails (permissions, not found, etc.), just try as route
       }
       
       // Try as a route (either ride doesn't exist or failed to check)
-      loadSavedRouteById(pendingSavedRouteId);
+      return loadSavedRouteById(pendingSavedRouteId);
     };
 
-    checkAndLoadData();
-    setPendingSavedRouteId(null);
-    
-    // Enable Follow Me if requested (e.g., when starting an active ride)
-    if (enableFollowMeAfterLoad) {
-      setEnableFollowMeAfterLoad(false);
-
-      if (pendingFollowActivationTimersRef.current.length > 0) {
-        pendingFollowActivationTimersRef.current.forEach((timerId) => clearTimeout(timerId));
-        pendingFollowActivationTimersRef.current = [];
+    checkAndLoadData().then((loaded) => {
+      setPendingSavedRouteId(null);
+      if (!loaded) {
+        setEnableFollowMeAfterLoad(false);
+        Alert.alert('Route unavailable', 'Unable to load the shared route. Please try again.');
+        return;
       }
-
-      // Route load and map readiness are async; retry activation a few times.
-      const retryDelaysMs = [700, 1400, 2400, 3600];
-      pendingFollowActivationTimersRef.current = retryDelaysMs.map((delayMs) =>
-        setTimeout(() => {
-          if (!activeRideRef.current) {
-            return;
-          }
-          if (followUserStateRef.current) {
-            return;
-          }
-          activateFollowMe({ reason: `route-load-${delayMs}` }).catch((error) => {
-            console.warn('[FollowMe] Deferred activation error:', error?.message || error);
-          });
-        }, delayMs)
-      );
-    }
+      if (!enableFollowMeAfterLoad) return;
+      setEnableFollowMeAfterLoad(false);
+      setPendingLoadedRideId(pendingSavedRouteId);
+    }).catch((error) => {
+      setPendingSavedRouteId(null);
+      setEnableFollowMeAfterLoad(false);
+      console.warn('[MAP] Unable to load shared route:', error?.message || error);
+      Alert.alert('Route unavailable', 'Unable to load the shared route. Please try again.');
+    });
   }, [pendingSavedRouteId]);
+
+  useEffect(() => {
+    if (!isSharedRideReady({
+      pendingRideId: pendingLoadedRideId, activeRideId: activeRide?.rideId, userLocation,
+      mapReady: useTomTomMap || isMapReady, routeDestination, waypointCount: waypoints.length,
+    })) return;
+    setPendingLoadedRideId(null);
+    if (followUserStateRef.current) return;
+    activateFollowMe({ reason: 'shared-route-loaded' }).catch((error) => {
+      console.warn('[FollowMe] Shared route activation error:', error?.message || error);
+    });
+  }, [pendingLoadedRideId, activeRide?.rideId, userLocation, useTomTomMap, isMapReady, routeDestination, waypoints.length]);
 
   /* ------------------------------------------------------------ */
   /* TEMP PROMOTION (GOOGLE -> TEMP CR)                            */
@@ -6861,7 +6867,7 @@ function getStepCompletionThresholds(step = null) {
     }
 
     // Normalize intermediates
-    const normalizedIntermediates = intermediates
+    const normalizedIntermediates = omitReachedRouteStart(origin, intermediates, distanceBetweenMeters)
       .map(wp => normalizeCoord(wp))
       .filter(wp => wp !== null);
     
@@ -6892,7 +6898,9 @@ function getStepCompletionThresholds(step = null) {
         customHilliness,
         customWindingness,
         avoidMotorways: avoidMotorwaysOverride,
-        avoidOptions: avoidOptionsOverride,
+        avoidOptions: intermediates.some(isRoundTripWaypoint)
+          ? { ...avoidOptionsOverride, alreadyUsedRoads: true }
+          : avoidOptionsOverride,
         vehicleHeading, // Pass heading to prevent backward rerouting
       });
     } catch (error) {
@@ -7278,7 +7286,8 @@ function getStepCompletionThresholds(step = null) {
     const distanceToPromotedStart = canAutoSkipPromotedStart
       ? distanceBetweenMeters(origin, promotedStartWaypoint)
       : Infinity;
-    const shouldAutoSkipPromotedStart = Number.isFinite(distanceToPromotedStart) && distanceToPromotedStart <= START_WAYPOINT_AUTO_SKIP_DISTANCE_METERS;
+    const startArrivalDistance = getStartWaypointArrivalDistance(effectiveWaypoints[0], START_WAYPOINT_AUTO_SKIP_DISTANCE_METERS);
+    const shouldAutoSkipPromotedStart = Number.isFinite(distanceToPromotedStart) && distanceToPromotedStart <= startArrivalDistance;
 
     if (shouldAutoSkipPromotedStart && !autoSkippedStartWaypointRef.current) {
       const promotedWaypointIndex = waypoints.findIndex((wp) => isSameRoutePoint(wp, promotedStartWaypoint));
@@ -7366,13 +7375,14 @@ function getStepCompletionThresholds(step = null) {
 
     if (!snap.exists()) {
       console.warn("[MAP] saved route not found", routeId);
-      return;
+      return false;
     }
 
     const route = snap.data();
 
-    loadSavedRoute(route, routeId);
+    await loadSavedRoute(route, routeId);
     setCurrentLoadedRouteId(routeId);
+    return true;
   }
 
   async function loadSavedRoute(route, routeId) {
@@ -7389,8 +7399,9 @@ function getStepCompletionThresholds(step = null) {
     // ALWAYS load waypoints for display, regardless of distance from origin
     let actualOrigin = route.origin;
     
-    if (Array.isArray(route.waypoints)) {
-      const normalisedWaypoints = route.waypoints.map((wp, idx) => {
+    const savedWaypoints = withSavedRouteStart(actualOrigin, route.waypoints, distanceBetweenMeters);
+    if (savedWaypoints.length > 0) {
+      const normalisedWaypoints = savedWaypoints.map((wp, idx) => {
         const normalized = {
           latitude: wp.latitude ?? wp.lat,
           longitude: wp.longitude ?? wp.lng,
@@ -7618,12 +7629,17 @@ function getStepCompletionThresholds(step = null) {
       if (!destination && !waypoints.length) return;
       setSimulateSdkNavigation(false);
       if (!networkStatus.isOnline && !placeOverride && routeCoords.length > 1 && routeSteps.length > 0) {
+        const start = manualStartPoint || (isSavedRouteStart(waypoints[0]) ? waypoints[0] : null);
+        if (needsRouteStartApproach(start, userLocation, distanceBetweenMeters)) {
+          Alert.alert('Connection required', 'Connect to the internet to plan a route to the start point.');
+          return;
+        }
         setNativeRouteId(null);
         await activateFollowMe({ reason: "offline-cached-route" });
         return;
       }
       const requestId = ++routeRequestId.current;
-      const startAlreadyReached = waypoints[0]?.source === 'round-trip-start' && isSameRoutePoint(waypoints[0], userLocation, START_WAYPOINT_AUTO_SKIP_DISTANCE_METERS);
+      const startAlreadyReached = isRoundTripStart(waypoints[0]) && isSameRoutePoint(waypoints[0], userLocation, getStartWaypointArrivalDistance(waypoints[0], START_WAYPOINT_AUTO_SKIP_DISTANCE_METERS));
       if (startAlreadyReached) markWaypointVisited(0);
       const built = await mapRoute({
         origin: userLocation,

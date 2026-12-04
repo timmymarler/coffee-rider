@@ -179,6 +179,7 @@ class TomTomNavigationModule(
       "tollRoads" to AvoidType.TollRoads,
       "unpavedRoads" to AvoidType.UnpavedRoads,
       "ferries" to AvoidType.Ferries,
+      "alreadyUsedRoads" to AvoidType.AlreadyUsedRoads,
     )
     val selectedAvoids = (0 until avoidTypes.size())
       .mapNotNull { index -> avoidTypes.getString(index)?.let(avoidTypeMap::get) }
