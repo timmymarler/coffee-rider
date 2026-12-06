@@ -36,6 +36,7 @@ import com.tomtom.sdk.navigation.guidance.InstructionPhase
 import com.tomtom.sdk.navigation.guidance.instruction.GuidanceInstruction
 import com.tomtom.sdk.navigation.guidance.instruction.ExitRoundaboutGuidanceInstruction
 import com.tomtom.sdk.navigation.guidance.instruction.RoundaboutGuidanceInstruction
+import com.tomtom.sdk.navigation.guidance.instruction.TurnGuidanceInstruction
 import com.tomtom.quantity.Distance
 import java.util.UUID
 import com.tomtom.sdk.common.configuration.buildSdkConfiguration
@@ -570,6 +571,12 @@ class TomTomNavigationModule(
     }
     emitNavigationEvent("instruction", Arguments.createMap().apply {
       putString("instructionType", instruction.javaClass.simpleName)
+      if (instruction is TurnGuidanceInstruction) {
+        val maneuver = instruction.turnDirection.toString().toAppTurnManeuver()
+        val road = instruction.nextSignificantRoad?.name.orEmpty()
+        putString("maneuver", maneuver)
+        putString("instruction", maneuver.toInstructionVerb() + if (road.isBlank()) "" else " onto $road")
+      }
       putDouble("routeOffsetMeters", instruction.routeOffset.inWholeMeters().toDouble())
       putDouble("latitude", instruction.maneuverPoint.latitude)
       putDouble("longitude", instruction.maneuverPoint.longitude)
@@ -733,7 +740,11 @@ class TomTomNavigationModule(
     is ArrivalInstruction -> "ARRIVE"
     is RoundaboutInstruction -> "ROUNDABOUT"
     is ExitRoundaboutInstruction -> "ROUNDABOUT_EXIT"
-    is TurnInstruction -> when (turnDirection.toString().lowercase()) {
+    is TurnInstruction -> turnDirection.toString().toAppTurnManeuver()
+    else -> this::class.simpleName?.replace("Instruction", "")?.replace(Regex("([a-z])([A-Z])"), "$1_$2")?.uppercase() ?: "STRAIGHT"
+  }
+
+  private fun String.toAppTurnManeuver(): String = when (lowercase()) {
       "turnleft" -> "TURN_LEFT"
       "sharpleft" -> "TURN_SHARP_LEFT"
       "bearleft" -> "TURN_SLIGHT_LEFT"
@@ -742,8 +753,6 @@ class TomTomNavigationModule(
       "bearright" -> "TURN_SLIGHT_RIGHT"
       "turnaround" -> "U_TURN"
       else -> "STRAIGHT"
-    }
-    else -> this::class.simpleName?.replace("Instruction", "")?.replace(Regex("([a-z])([A-Z])"), "$1_$2")?.uppercase() ?: "STRAIGHT"
   }
 
   private fun Instruction.toAppInstruction(streetName: String, maneuver: String): String {

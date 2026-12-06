@@ -43,6 +43,17 @@ assert.ok(inviteAcceptance, 'Invite acceptance sequence exists');
 assert.ok(inviteAcceptance[0].indexOf('setPendingSavedRouteId(invite.routeId)') < inviteAcceptance[0].indexOf('await createActiveRide('));
 assert.ok(inviteAcceptance[0].indexOf('setEnableFollowMeAfterLoad(true)') < inviteAcceptance[0].indexOf('await createActiveRide('));
 const screen = fs.readFileSync(new URL('../core/screens/MapScreenRN-TomTom.js', import.meta.url), 'utf8');
+const navigateSource = screen.match(/async function handleNavigate\(placeOverride = null\) \{[\s\S]*?\n  function attemptRouteFit/);
+assert.ok(navigateSource, 'Navigation start handler exists');
+const makeNavigate = new Function('userLocation', 'routeDestination', 'useTomTomMap', 'userTravelMode', 'waypoints', 'setSimulateSdkNavigation', 'nativeRouteId', 'routeCoords', 'routeSteps', 'needsRouteStartApproach', 'distanceBetweenMeters', 'activateFollowMe', `${navigateSource[0].replace(/\n  function attemptRouteFit$/, '')}; return handleNavigate;`);
+let activationReason;
+const selectedRouteNavigate = makeNavigate(
+	{ latitude: 52.1, longitude: -0.5 }, later, true, 'motorcycle', [], () => {}, 'selected-alternative',
+	[{ latitude: 52.1, longitude: -0.5 }, { latitude: 52.2, longitude: -0.5 }], [{}],
+	needsRouteStartApproach, distance, async ({ reason }) => { activationReason = reason; },
+);
+await selectedRouteNavigate();
+assert.equal(activationReason, 'selected-route-navigate', 'Start navigation preserves the selected route without recalculating');
 const loadSource = screen.match(/const checkAndLoadData = async \(\) => \{[\s\S]*?\n    \};/);
 assert.ok(loadSource, 'Shared route loader exists');
 assert.match(screen, /if \(rideJustStarted && !preserveLoadedRouteForNextRide\)/);

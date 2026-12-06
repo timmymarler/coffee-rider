@@ -42,6 +42,15 @@ assert.equal(extractAngle({ turnAngle: null, exitAngle: '' }), null);
 assert.equal(extractAngle({ turnAngleInDecimalDegrees: 0 }), 0);
 
 const screenSource = fs.readFileSync(new URL('../core/screens/MapScreenRN-TomTom.js', import.meta.url), 'utf8');
+const panelSource = screenSource.match(/const nextManeuver = sdkRoundaboutExit[\s\S]*?const effectiveInstruction = normalizedNextInstruction \|\| rawNextInstruction;/);
+assert.ok(panelSource, 'Directions panel selects its maneuver and instruction together');
+const getPanelInstruction = new Function('sdkRoundaboutExit', 'sdkRoundaboutEntry', 'sdkNavigationEnabled', 'sdkInstruction', 'step', 'sdkRoundaboutPanel', 'getEffectiveInstructionText', `${panelSource[0]}; return { maneuver: nextManeuver, text: effectiveInstruction };`);
+const staleRoundaboutStep = { nextManeuver: 'ROUNDABOUT_ENTER', nextInstruction: 'Take exit 2' };
+for (const maneuver of ['TURN_LEFT', 'TURN_RIGHT', 'TURN_SHARP_LEFT', 'TURN_SLIGHT_RIGHT', 'U_TURN']) {
+  const instruction = `SDK ${maneuver}`;
+  assert.deepEqual(getPanelInstruction(false, false, true, { maneuver, instruction }, staleRoundaboutStep, null, () => 'Take exit 2'), { maneuver, text: instruction });
+}
+assert.deepEqual(getPanelInstruction(false, false, false, { maneuver: 'TURN_LEFT', instruction: 'Turn left' }, staleRoundaboutStep, null, () => 'Take exit 2'), { maneuver: 'ROUNDABOUT_ENTER', text: 'Take exit 2' });
 const displayAngleSource = screenSource.match(/function getRoundaboutExitAngleDegrees\([\s\S]*?\n\}/);
 assert.ok(displayAngleSource, 'Roundabout display angle helper exists');
 const displayAngle = new Function(`${displayAngleSource[0]}; return getRoundaboutExitAngleDegrees;`)();

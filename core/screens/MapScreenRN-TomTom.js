@@ -647,6 +647,8 @@ const FREE_DAILY_ROUTE_PLAN_COUNTER_PREFIX = "@coffee_rider_daily_route_plans";
   const MANEUVER_ICON_MAP = {
     TURN_LEFT: { icon: "arrow-left-bold", label: "Turn left" },
     TURN_RIGHT: { icon: "arrow-right-bold", label: "Turn right" },
+    TURN_SHARP_LEFT: { icon: "arrow-left-bold", label: "Turn sharp left" },
+    TURN_SHARP_RIGHT: { icon: "arrow-right-bold", label: "Turn sharp right" },
     TURN_SLIGHT_LEFT: { icon: "arrow-left-top-bold", label: "Slight left" },
     TURN_SLIGHT_RIGHT: { icon: "arrow-right-top-bold", label: "Slight right" },
     BEAR_LEFT: { icon: "arrow-top-left-thick", label: "Bear left" },
@@ -7628,6 +7630,11 @@ function getStepCompletionThresholds(step = null) {
     if (useTomTomMap && userTravelMode !== "bike" && userTravelMode !== "pedestrian") {
       if (!destination && !waypoints.length) return;
       setSimulateSdkNavigation(false);
+      if (!placeOverride && nativeRouteId && routeCoords.length > 1 && routeSteps.length > 0 &&
+          !needsRouteStartApproach(routeCoords[0], userLocation, distanceBetweenMeters)) {
+        await activateFollowMe({ reason: "selected-route-navigate" });
+        return;
+      }
       if (!networkStatus.isOnline && !placeOverride && routeCoords.length > 1 && routeSteps.length > 0) {
         const start = manualStartPoint || (isSavedRouteStart(waypoints[0]) ? waypoints[0] : null);
         if (needsRouteStartApproach(start, userLocation, distanceBetweenMeters)) {
@@ -8034,11 +8041,12 @@ function getStepCompletionThresholds(step = null) {
       ? "ROUNDABOUT_EXIT"
       : sdkRoundaboutEntry
         ? "ROUNDABOUT_ENTER"
-        : (step?.nextManeuver || "STRAIGHT").trim().toUpperCase();
+        : ((sdkNavigationEnabled && sdkInstruction?.maneuver) || step?.nextManeuver || "STRAIGHT").trim().toUpperCase();
     const sdkExitNumber = sdkRoundaboutPanel?.exitNumber;
     const sdkRoundaboutText = sdkRoundaboutPanel?.text;
-    const rawNextInstruction = sdkRoundaboutText || step?.nextInstruction || "Continue";
-    const normalizedNextInstruction = sdkRoundaboutText || getEffectiveInstructionText(step);
+      const sdkTurnText = sdkNavigationEnabled && sdkInstruction?.maneuver ? sdkInstruction.instruction : null;
+      const rawNextInstruction = sdkRoundaboutText || sdkTurnText || step?.nextInstruction || "Continue";
+      const normalizedNextInstruction = sdkRoundaboutText || sdkTurnText || getEffectiveInstructionText(step);
     const effectiveInstruction = normalizedNextInstruction || rawNextInstruction;
     let meta = MANEUVER_ICON_MAP[nextManeuver];
 
