@@ -43,6 +43,24 @@ export function needsRouteStartApproach(start, position, distanceBetweenMeters) 
   return !Number.isFinite(distance) || distance > ROUTE_START_ARRIVAL_METERS;
 }
 
+export function canFollowSelectedRoute(routeCoords, routeSteps, position, distanceBetweenMeters) {
+  return Array.isArray(routeCoords) && routeCoords.length > 1 && Boolean(coordinates(routeCoords[0])) &&
+    Array.isArray(routeSteps) && routeSteps.length > 0 &&
+    !needsRouteStartApproach(routeCoords[0], position, distanceBetweenMeters);
+}
+
+export function getInviteStart({ explicitStart, position, routeCoords, distanceBetweenMeters }) {
+  const plannedStart = coordinates(routeCoords?.[0]);
+  const selectedStart = coordinates(explicitStart);
+  if (selectedStart) return { start: selectedStart, needsReplan: false };
+  const currentPosition = coordinates(position);
+  if (!currentPosition || !plannedStart) return { start: null, needsReplan: false };
+  if (needsRouteStartApproach(plannedStart, currentPosition, distanceBetweenMeters)) {
+    return { start: null, needsReplan: true };
+  }
+  return { start: currentPosition, needsReplan: false };
+}
+
 export function isSharedRideReady({ pendingRideId, activeRideId, userLocation, mapReady, routeDestination, waypointCount }) {
   return Boolean(pendingRideId && activeRideId === pendingRideId && coordinates(userLocation) && mapReady &&
     (routeDestination || waypointCount > 0));

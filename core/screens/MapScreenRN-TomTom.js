@@ -304,7 +304,7 @@ import { applyFilters } from "../map/filters/applyFilters";
 import MapRouteTypeSelector from "@core/components/routing/MapRouteTypeSelector";
 import RoundTripOptions from "@core/components/routing/RoundTripOptions";
 import { getRoundTripRouteState, getStartWaypointArrivalDistance, isRoundTripStart, isRoundTripWaypoint, planRoundTrips, restoreRoundTripRoute } from "@core/map/roundTrip";
-import { isSavedRouteStart, isSharedRideReady, needsRouteStartApproach, omitReachedRouteStart, withSavedRouteStart } from "@core/map/routeStart";
+import { canFollowSelectedRoute, getInviteStart, isSavedRouteStart, isSharedRideReady, needsRouteStartApproach, omitReachedRouteStart, withSavedRouteStart } from "@core/map/routeStart";
 import { decode } from "@mapbox/polyline";
 import { SearchBar } from "../map/components/SearchBar";
 
@@ -3401,6 +3401,32 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
       Alert.alert("Route name required", "Enter a name for this shared route.");
       return;
     }
+    const explicitStart = manualStartPoint || (isSavedRouteStart(waypoints[0]) ? waypoints[0] : null);
+    const inviteStart = getInviteStart({ explicitStart, position: userLocation, routeCoords, distanceBetweenMeters });
+    if (inviteStart.needsReplan) {
+      Alert.alert("Route start changed", "Your location has changed since this route was planned. Replan and check your chosen option before inviting riders.", [
+        { text: "Cancel", style: "cancel" },
+        { text: "Replan", onPress: () => {
+          setShowRideInviteModal(false);
+          routeFittedRef.current = false;
+          const requestId = ++routeRequestId.current;
+          mapRoute({
+            origin: userLocation,
+            destination: routeDestination,
+            waypoints,
+            travelMode: userTravelMode,
+            routeType: userRouteType,
+            avoidMotorways,
+            requestId,
+          }).catch(error => console.warn('[RideInvite] Unable to replan route:', error?.message || error));
+        } },
+      ]);
+      return;
+    }
+    if (!inviteStart.start) {
+      Alert.alert("Location unavailable", "Your current location is needed to set the shared ride start.");
+      return;
+    }
     setSendingRideInvite(true);
     let createdRouteId = null;
     try {
@@ -3411,8 +3437,8 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
         visibility: "private",
         name: routeName,
         origin: {
-          lat: routeCoords[0].latitude ?? routeCoords[0].lat,
-          lng: routeCoords[0].longitude ?? routeCoords[0].lng,
+          lat: inviteStart.start.latitude,
+          lng: inviteStart.start.longitude,
         },
         destination: destination ? {
           lat: destination.latitude ?? destination.lat,
@@ -3457,8 +3483,7 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
         recipients: recipientIds,
       });
 
-      const start = manualStartPoint || (isSavedRouteStart(waypoints[0]) ? waypoints[0] : null);
-      const needsStart = needsRouteStartApproach(start, userLocation, distanceBetweenMeters);
+      const needsStart = needsRouteStartApproach(inviteStart.start, userLocation, distanceBetweenMeters);
       setPreserveLoadedRouteForNextRide(!needsStart);
       const rideStarted = await startActiveRide(createdRouteId, rideInviteGroupId, routeName);
       if (!rideStarted) {
@@ -5109,6 +5134,10 @@ function getStepCompletionThresholds(step = null) {
     if (justEnabledFollowMe) {
       autoRerouteSessionCountRef.current = 0;
       autoRerouteNoticeRef.current = { reason: null, shownAt: 0 };
+
+      if (canFollowSelectedRoute(routeCoords, routeSteps, userLocation, distanceBetweenMeters)) {
+        return;
+      }
 
       if (userLocation && routeDestination) {
         if (userLocation.accuracy && userLocation.accuracy > MAX_LOCATION_ACCURACY) {
