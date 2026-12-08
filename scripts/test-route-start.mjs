@@ -3,7 +3,7 @@ import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 
 const source = fs.readFileSync(new URL('../core/map/routeStart.js', import.meta.url), 'utf8');
-const { canFollowSelectedRoute, getInviteStart, withSavedRouteStart, omitReachedRouteStart, needsRouteStartApproach, isSavedRouteStart, isSharedRideReady, ROUTE_START_ARRIVAL_METERS } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const { canFollowSelectedRoute, combineSharedRouteApproach, getInviteStart, withSavedRouteStart, omitReachedRouteStart, needsRouteStartApproach, isSavedRouteStart, isSharedRideReady, ROUTE_START_ARRIVAL_METERS } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 const distance = (first, second) => Math.hypot((first.latitude - second.latitude) * 111000, (first.longitude - second.longitude) * 111000);
 const origin = { lat: 52.1, lng: -0.5, title: 'Meeting point' };
 const later = { lat: 52.2, lng: -0.5, title: 'Stop' };
@@ -31,6 +31,17 @@ assert.equal(needsRouteStartApproach(origin, { latitude: 52.1, longitude: -0.5 }
 assert.equal(needsRouteStartApproach(origin, null, distance), true);
 assert.equal(needsRouteStartApproach(null, { latitude: 52.1, longitude: -0.5 }, distance), false);
 const selectedCoords = [{ latitude: 52.1, longitude: -0.5 }, { latitude: 52.2, longitude: -0.5 }];
+const sharedLoop = [selectedCoords[0], selectedCoords[1], selectedCoords[0]];
+const sharedSteps = [{ nextManeuver: 'TURN_RIGHT', nextInstruction: 'Turn right' }, { nextManeuver: 'ARRIVE' }];
+const approachSteps = [{ nextManeuver: 'ARRIVE', nextInstruction: 'Arrive', nextArrivalDetails: {} }, { maneuver: 'ARRIVE' }];
+const combined = combineSharedRouteApproach({ polyline: [{ latitude: 52, longitude: -0.5 }, selectedCoords[0]], steps: approachSteps }, { polyline: sharedLoop, steps: sharedSteps }, distance);
+assert.deepEqual(combined.polyline.slice(-sharedLoop.length), sharedLoop, 'The saved round trip remains unchanged after the approach');
+assert.deepEqual(combined.steps.slice(-sharedSteps.length), sharedSteps, 'The saved route guidance remains unchanged');
+assert.equal(combined.steps[0].nextManeuver, 'STRAIGHT');
+assert.equal(combined.steps[0].nextInstruction, 'Continue to the ride start');
+assert.equal(approachSteps[0].nextManeuver, 'ARRIVE', 'Combining must not mutate approach guidance');
+assert.throws(() => combineSharedRouteApproach({ polyline: selectedCoords, steps: [] }, { polyline: sharedLoop, steps: sharedSteps }, distance));
+assert.throws(() => combineSharedRouteApproach({ polyline: selectedCoords, steps: approachSteps }, { polyline: sharedLoop, steps: sharedSteps }, distance), /does not connect/);
 const currentPosition = { latitude: 52.10001, longitude: -0.5 };
 const inviteArgs = { position: currentPosition, routeCoords: selectedCoords, distanceBetweenMeters: distance };
 assert.deepEqual(getInviteStart(inviteArgs), { start: currentPosition, needsReplan: false });
@@ -97,16 +108,20 @@ assert.equal(replannedRoute.destination, null, 'Waypoint-only destination is not
 assert.deepEqual(replannedRoute.waypoints, [{ latitude: 52.2, longitude: -0.5 }]);
 const followStartSource = screen.match(/if \(justEnabledFollowMe\) \{[\s\S]*?return; \/\/ Exit early, don't do off-route checking on first run\n    \}/);
 assert.ok(followStartSource, 'Follow Me start logic exists');
-const followStart = new Function('routeCoords', 'routeSteps', 'userLocation', 'mapRoute', 'canFollowSelectedRoute', 'distanceBetweenMeters', `
+const followStart = new Function('routeCoords', 'routeSteps', 'userLocation', 'mapRoute', 'canFollowSelectedRoute', 'distanceBetweenMeters', 'options', `
 	const justEnabledFollowMe = true;
 	const autoRerouteSessionCountRef = { current: 0 };
 	const autoRerouteNoticeRef = { current: null };
 	const routeRequestId = { current: 0 };
 	const routeDestination = { latitude: 52.2, longitude: -0.5 };
-	const waypoints = [];
+	const waypoints = options?.waypoints || [];
 	const userTravelMode = 'motorcycle';
 	const userRouteType = 'curvy';
 	const avoidMotorways = false;
+	const Platform = { OS: 'ios' };
+	const activeRide = options?.activeRide || null;
+	const isSavedRouteStart = (waypoint) => waypoint?.source === 'round-trip-start';
+	const buildSharedRideApproach = options?.buildSharedRideApproach;
 	const MAX_LOCATION_ACCURACY = 50;
 	const resolveActiveRerouteHeading = () => null;
 	${followStartSource[0]}
@@ -117,6 +132,83 @@ followStart(selectedCoords, [{}], { latitude: 52.1, longitude: -0.5 }, replan, c
 assert.equal(replanCount, 0, 'Follow Me retains the selected route at its start');
 followStart(selectedCoords, [{}], { latitude: 52.3, longitude: -0.5 }, replan, canFollowSelectedRoute, distance);
 assert.equal(replanCount, 1, 'A distant start still recalculates the full route');
+let approachPosition;
+followStart(sharedLoop, sharedSteps, { latitude: 52.3, longitude: -0.5 }, replan, canFollowSelectedRoute, distance, {
+	activeRide: { rideId: 'shared' },
+	waypoints: [{ source: 'round-trip-start' }],
+	buildSharedRideApproach: async position => { approachPosition = position; },
+});
+assert.deepEqual(approachPosition, { latitude: 52.3, longitude: -0.5 });
+assert.equal(replanCount, 1, 'A shared iOS round trip must not be replanned');
+const approachFunctionSource = screen.match(/async function buildSharedRideApproach\(position\) \{[\s\S]*?\n  \}\n\n  async function mapRoute/);
+assert.ok(approachFunctionSource, 'Shared ride approach builder exists');
+const makeApproachBuilder = new Function('state', `
+	const { routeCoords, routeSteps, routeRequestId, sharedApproachPendingRef, setRouteSteps, setNextJunctionDistance,
+		fetchRoute, userTravelMode, userRouteType, routeTypeMap, customHilliness, customWindingness,
+		avoidMotorways, avoidOptions, followUserStateRef, combineSharedRouteApproach, distanceBetweenMeters,
+		routeMeta, setNativeRouteId, setRouteCoordsWithFlush, setRouteMeta, setLastEncodedPolyline,
+		setCurrentStepIndex, stepProgressRef, setFollowUser, setPostbox } = state;
+	const normalizeCoord = point => point;
+	${approachFunctionSource[0].replace(/\n\n  async function mapRoute$/, '')}
+	return buildSharedRideApproach;
+`);
+let requestedApproach;
+let appliedRoute;
+let appliedSteps;
+let appliedMeta;
+const followState = { current: true };
+const approachState = {
+	routeCoords: sharedLoop, routeSteps: sharedSteps, routeRequestId: { current: 0 }, sharedApproachPendingRef: { current: null },
+	setRouteSteps: steps => { appliedSteps = steps; }, setNextJunctionDistance: () => {},
+	fetchRoute: async request => {
+		requestedApproach = request;
+		return { polyline: [{ latitude: 52, longitude: -0.5 }, selectedCoords[0]], steps: approachSteps, distanceMeters: 100, durationSeconds: 30 };
+	},
+	userTravelMode: 'motorcycle', userRouteType: 'curvy', routeTypeMap: {}, customHilliness: 'high', customWindingness: 'low',
+	avoidMotorways: false, avoidOptions: {}, followUserStateRef: followState, combineSharedRouteApproach, distanceBetweenMeters: distance,
+	routeMeta: { distanceMeters: 1000, durationSeconds: 300 }, setNativeRouteId: () => {},
+	setRouteCoordsWithFlush: (polyline, metadata) => { appliedRoute = { polyline, metadata }; },
+	setRouteMeta: metadata => { appliedMeta = metadata; }, setLastEncodedPolyline: () => {}, setCurrentStepIndex: () => {},
+	stepProgressRef: { current: {} }, setFollowUser: () => {}, setPostbox: () => {},
+};
+await makeApproachBuilder(approachState)({ latitude: 52, longitude: -0.5 });
+assert.deepEqual(requestedApproach.destination, sharedLoop[0]);
+assert.deepEqual(requestedApproach.waypoints, [], 'Only an approach to the start is planned');
+assert.deepEqual(appliedRoute.polyline.slice(-sharedLoop.length), sharedLoop);
+assert.deepEqual(appliedRoute.metadata.steps.slice(-sharedSteps.length), sharedSteps);
+assert.equal(appliedMeta.distanceMeters, 1100);
+assert.equal(appliedMeta.durationSeconds, 330);
+let finishApproach;
+approachState.fetchRoute = () => new Promise(resolve => { finishApproach = resolve; });
+appliedRoute = null;
+const pendingApproach = makeApproachBuilder(approachState)({ latitude: 52, longitude: -0.5 });
+followState.current = false;
+finishApproach({ polyline: [{ latitude: 52, longitude: -0.5 }, selectedCoords[0]], steps: approachSteps });
+await pendingApproach;
+assert.deepEqual(appliedSteps, sharedSteps, 'Stopping navigation restores saved guidance');
+assert.equal(appliedRoute, null, 'A completed request cannot restart stopped navigation');
+const cancelSource = screen.match(/function cancelSharedRideApproach\(\) \{[\s\S]*?\n  \}/);
+assert.ok(cancelSource, 'Shared approach cancellation exists');
+const cancelApproach = new Function('sharedApproachPendingRef', 'routeRequestId', 'setRouteSteps', `${cancelSource[0]}; return cancelSharedRideApproach;`)(
+	approachState.sharedApproachPendingRef, approachState.routeRequestId, approachState.setRouteSteps,
+);
+followState.current = true;
+const cancelledApproach = makeApproachBuilder(approachState)({ latitude: 52, longitude: -0.5 });
+assert.deepEqual(appliedSteps, [], 'Directions are withheld while the approach is calculated');
+cancelApproach();
+assert.deepEqual(appliedSteps, sharedSteps, 'Stopping immediately restores saved directions');
+finishApproach({ polyline: [{ latitude: 52, longitude: -0.5 }, selectedCoords[0]], steps: approachSteps });
+await cancelledApproach;
+assert.equal(appliedRoute, null, 'A cancelled request cannot replace a later route');
+let approachError;
+let followEnabled = true;
+approachState.setFollowUser = enabled => { followEnabled = enabled; };
+approachState.setPostbox = error => { approachError = error; };
+approachState.fetchRoute = async () => ({ polyline: selectedCoords, steps: approachSteps });
+await assert.rejects(makeApproachBuilder(approachState)({ latitude: 52, longitude: -0.5 }), /does not connect/);
+assert.deepEqual(appliedSteps, sharedSteps, 'A failed approach keeps the shared directions');
+assert.equal(followEnabled, false, 'A disconnected approach does not start navigation');
+assert.equal(approachError.title, 'Unable to start ride');
 const navigateSource = screen.match(/async function handleNavigate\(placeOverride = null\) \{[\s\S]*?\n  function attemptRouteFit/);
 assert.ok(navigateSource, 'Navigation start handler exists');
 const makeNavigate = new Function('userLocation', 'routeDestination', 'useTomTomMap', 'userTravelMode', 'waypoints', 'setSimulateSdkNavigation', 'nativeRouteId', 'routeCoords', 'routeSteps', 'needsRouteStartApproach', 'distanceBetweenMeters', 'activateFollowMe', `${navigateSource[0].replace(/\n  function attemptRouteFit$/, '')}; return handleNavigate;`);

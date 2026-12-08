@@ -304,7 +304,7 @@ import { applyFilters } from "../map/filters/applyFilters";
 import MapRouteTypeSelector from "@core/components/routing/MapRouteTypeSelector";
 import RoundTripOptions from "@core/components/routing/RoundTripOptions";
 import { getRoundTripRouteState, getStartWaypointArrivalDistance, isRoundTripStart, isRoundTripWaypoint, planRoundTrips, restoreRoundTripRoute } from "@core/map/roundTrip";
-import { canFollowSelectedRoute, getInviteStart, isSavedRouteStart, isSharedRideReady, needsRouteStartApproach, omitReachedRouteStart, withSavedRouteStart } from "@core/map/routeStart";
+import { canFollowSelectedRoute, combineSharedRouteApproach, getInviteStart, isSavedRouteStart, isSharedRideReady, needsRouteStartApproach, omitReachedRouteStart, withSavedRouteStart } from "@core/map/routeStart";
 import { decode } from "@mapbox/polyline";
 import { SearchBar } from "../map/components/SearchBar";
 
@@ -1910,6 +1910,7 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
 
   const [routeDistanceMeters, setRouteDistanceMeters] = useState(null);
   const [routeSteps, setRouteSteps] = useState([]);
+  const sharedApproachPendingRef = useRef(null);
   const sdkRouteStepsRef = useRef(routeSteps);
   sdkRouteStepsRef.current = routeSteps;
   const routeStepsLoggedRef = useRef(false);
@@ -2238,6 +2239,7 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
     }
 
     if (rideJustEnded) {
+      cancelSharedRideApproach();
       initialFollowCameraRideRef.current = null;
       clearFollowMeInactivityTimeout();
       skipNextFollowTickRef.current = false;
@@ -4130,6 +4132,7 @@ function getStepCompletionThresholds(step = null) {
     setSimulateSdkNavigation(false);
     // Turning OFF: clear inactivity timeout and revert camera
     if (followUser) {
+      cancelSharedRideApproach();
       followActivationInFlightRef.current = false;
       pendingFollowActivationTimersRef.current.forEach(clearTimeout);
       pendingFollowActivationTimersRef.current = [];
@@ -5139,6 +5142,29 @@ function getStepCompletionThresholds(step = null) {
         return;
       }
 
+      const startFromPosition = (position) => {
+        if (Platform.OS === 'ios' && activeRide && isSavedRouteStart(waypoints[0]) && routeCoords.length > 1 && routeSteps.length > 0) {
+          buildSharedRideApproach(position).catch(error => {
+            console.warn('[SharedRide] Unable to route to the ride start:', error?.message || error);
+          });
+          return;
+        }
+        const requestId = ++routeRequestId.current;
+        mapRoute({
+          origin: position,
+          waypoints: waypoints,
+          destination: routeDestination,
+          travelMode: userTravelMode,
+          routeType: userRouteType,
+          avoidMotorways,
+          requestId,
+          skipFitToView: true,
+          vehicleHeading: resolveActiveRerouteHeading(position),
+        }).catch(error => {
+          console.warn('[AutoReroute] mapRoute error on Follow Me enable:', error);
+        });
+      };
+
       if (userLocation && routeDestination) {
         if (userLocation.accuracy && userLocation.accuracy > MAX_LOCATION_ACCURACY) {
           // Delay navigation start until GPS improves
@@ -5149,39 +5175,13 @@ function getStepCompletionThresholds(step = null) {
             if (lastGoodGPSRef.current && lastGoodGPSRef.current.accuracy <= MAX_LOCATION_ACCURACY) {
               clearInterval(gpsWaitInterval);
               console.log('[AutoReroute] Good GPS fix obtained (' + lastGoodGPSRef.current.accuracy.toFixed(0) + 'm), starting navigation');
-              const requestId = ++routeRequestId.current;
-              mapRoute({
-                origin: lastGoodGPSRef.current,
-                waypoints: waypoints,
-                destination: routeDestination,
-                travelMode: userTravelMode,
-                routeType: userRouteType,
-                avoidMotorways,
-                requestId,
-                skipFitToView: true,
-                vehicleHeading: resolveActiveRerouteHeading(lastGoodGPSRef.current),
-              }).catch(error => {
-                console.warn('[AutoReroute] mapRoute error after GPS fix:', error);
-              });
+              startFromPosition(lastGoodGPSRef.current);
             }
           }, 1000);
         } else {
           // GPS is good, start navigation immediately
           console.log('[AutoReroute] Follow Me enabled - rebuilding route from current location');
-          const requestId = ++routeRequestId.current;
-          mapRoute({
-            origin: userLocation,
-            waypoints: waypoints,
-            destination: routeDestination,
-            travelMode: userTravelMode,
-            routeType: userRouteType,
-            avoidMotorways,
-            requestId,
-            skipFitToView: true,
-            vehicleHeading: resolveActiveRerouteHeading(userLocation),
-          }).catch(error => {
-            console.warn('[AutoReroute] mapRoute error on Follow Me enable:', error);
-          });
+          startFromPosition(userLocation);
         }
       }
       return; // Exit early, don't do off-route checking on first run
@@ -5944,6 +5944,7 @@ function getStepCompletionThresholds(step = null) {
 
   function clearRoute() {
     console.log('[clearRoute] Clearing route');
+    sharedApproachPendingRef.current = null;
     setRouteAlternatives([]);
     setSelectedRoundTripId(null);
     setNativeRouteId(null);
@@ -6847,6 +6848,69 @@ function getStepCompletionThresholds(step = null) {
    * Does not depend on component state - all inputs are passed in
    * Returns true if route was successfully mapped and displayed
    */
+  function cancelSharedRideApproach() {
+    const pending = sharedApproachPendingRef.current;
+    sharedApproachPendingRef.current = null;
+    if (!pending || pending.requestId !== routeRequestId.current) return;
+    routeRequestId.current += 1;
+    setRouteSteps(pending.steps);
+  }
+
+  async function buildSharedRideApproach(position) {
+    const shared = { polyline: routeCoords, steps: routeSteps };
+    const requestId = ++routeRequestId.current;
+    sharedApproachPendingRef.current = { requestId, steps: shared.steps };
+    setRouteSteps([]);
+    setNextJunctionDistance(null);
+    try {
+      const approach = await fetchRoute({
+        origin: normalizeCoord(position),
+        destination: shared.polyline[0],
+        waypoints: [],
+        travelMode: userTravelMode,
+        routeType: userRouteType,
+        routeTypeMap,
+        customHilliness,
+        customWindingness,
+        avoidMotorways,
+        avoidOptions,
+        useCache: false,
+        includeAlternatives: false,
+      });
+      if (requestId !== routeRequestId.current) return;
+      sharedApproachPendingRef.current = null;
+      if (!followUserStateRef.current) {
+        setRouteSteps(shared.steps);
+        return;
+      }
+      const combined = combineSharedRouteApproach(approach, shared, distanceBetweenMeters);
+      const approachDistance = approach.distanceMeters ?? approach.distance ?? 0;
+      const approachDuration = approach.durationSeconds ?? approach.duration ?? 0;
+      const distance = (routeMeta?.distanceMeters ?? 0) + approachDistance;
+      setNativeRouteId(null);
+      setRouteCoordsWithFlush(combined.polyline, { distance, steps: combined.steps });
+      setRouteMeta({
+        distanceMeters: distance,
+        durationSeconds: routeMeta?.durationSeconds == null ? null : routeMeta.durationSeconds + approachDuration,
+        speedLimits: [],
+      });
+      setLastEncodedPolyline(combined.polyline);
+      setCurrentStepIndex(0);
+      stepProgressRef.current = { lastStepIdx: 0, lastDistToEnd: Infinity, lastProgressMeters: 0, closestStepEndDistance: Infinity };
+    } catch (error) {
+      if (requestId === routeRequestId.current) {
+        sharedApproachPendingRef.current = null;
+        setRouteSteps(shared.steps);
+        if (followUserStateRef.current) {
+          followUserStateRef.current = false;
+          setFollowUser(false);
+          setPostbox({ type: 'error', title: 'Unable to start ride', message: 'Unable to plan a route to the ride start. Please try again.' });
+        }
+      }
+      throw error;
+    }
+  }
+
   async function mapRoute({
     origin,
     waypoints: waypointsList,

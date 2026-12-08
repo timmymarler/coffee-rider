@@ -49,6 +49,31 @@ export function canFollowSelectedRoute(routeCoords, routeSteps, position, distan
     !needsRouteStartApproach(routeCoords[0], position, distanceBetweenMeters);
 }
 
+export function combineSharedRouteApproach(approach, shared, distanceBetweenMeters) {
+  if (!Array.isArray(approach?.polyline) || approach.polyline.length < 2 ||
+      !Array.isArray(approach.steps) || approach.steps.length < 2 ||
+      !Array.isArray(shared?.polyline) || shared.polyline.length < 2 ||
+      !Array.isArray(shared.steps) || shared.steps.length === 0 ||
+      approach.polyline.some(point => !coordinates(point)) || shared.polyline.some(point => !coordinates(point)) ||
+      typeof distanceBetweenMeters !== 'function') {
+    throw new Error('Route guidance is incomplete.');
+  }
+  const junctionDistance = distanceBetweenMeters(approach.polyline[approach.polyline.length - 1], shared.polyline[0]);
+  if (!Number.isFinite(junctionDistance) || junctionDistance > ROUTE_START_ARRIVAL_METERS) {
+    throw new Error('Approach does not connect to the shared route.');
+  }
+  const approachSteps = approach.steps.slice(0, -1).map(step => ({ ...step }));
+  const lastApproachStep = approachSteps[approachSteps.length - 1];
+  lastApproachStep.nextManeuver = 'STRAIGHT';
+  lastApproachStep.nextInstruction = 'Continue to the ride start';
+  lastApproachStep.nextStreetName = null;
+  lastApproachStep.nextArrivalDetails = null;
+  return {
+    polyline: [...approach.polyline, ...shared.polyline],
+    steps: [...approachSteps, ...shared.steps],
+  };
+}
+
 export function getInviteStart({ explicitStart, position, routeCoords, distanceBetweenMeters }) {
   const plannedStart = coordinates(routeCoords?.[0]);
   const selectedStart = coordinates(explicitStart);
