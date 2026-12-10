@@ -8,6 +8,25 @@ import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 const USAGE_TYPES = ['search', 'route', 'photo', 'navigation', 'other'];
+const TRACKED_ACTIONS = [
+  ['search_query', 'Searches'],
+  ['place_card_opened', 'Place cards opened'],
+  ['google_place_rating_fetch', 'Place ratings requested'],
+  ['google_place_photos_fetch', 'Place photos requested'],
+  ['photo_scrolled', 'Photos viewed'],
+  ['image_upload', 'Photos uploaded'],
+  ['route_mapped', 'Routes planned'],
+  ['route_saved', 'Routes saved'],
+  ['route_updated', 'Routes updated'],
+  ['ride_saved', 'Rides saved'],
+  ['follow_me_started', 'Navigation started'],
+  ['group_ride_started', 'Group rides started'],
+  ['auto_reroute_attempt', 'Automatic reroutes'],
+  ['auto_reroute_skipped_behind_waypoint', 'Waypoints skipped automatically'],
+  ['auto_reroute_blocked_cooldown', 'Reroutes delayed'],
+  ['auto_reroute_blocked_session_cap', 'Reroutes limited per session'],
+  ['auto_reroute_blocked_daily_cap', 'Reroutes limited per day'],
+];
 
 function formatDateLabel(dayKey) {
   const dt = new Date(`${dayKey}T00:00:00`);
@@ -55,6 +74,10 @@ export default function AdminUsageScreen() {
   const [error, setError] = useState(null);
   const [rows, setRows] = useState([]);
   const [summary, setSummary] = useState(null);
+  const [users, setUsers] = useState(null);
+  const [events, setEvents] = useState(null);
+  const [expandedUserId, setExpandedUserId] = useState(null);
+  const [showActions, setShowActions] = useState(false);
 
   const isAdmin = profile?.role === 'admin';
 
@@ -212,6 +235,23 @@ export default function AdminUsageScreen() {
       fontSize: 12,
       fontWeight: '700',
     },
+    disclosure: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingVertical: 8,
+      gap: 8,
+    },
+    userName: {
+      color: theme.colors.text,
+      fontWeight: '700',
+      fontSize: 14,
+    },
+    userDetail: {
+      color: theme.colors.textMuted,
+      fontSize: 12,
+      marginTop: 3,
+    },
   });
 
   const loadStats = useCallback(async (rangeDays, { silent = false } = {}) => {
@@ -228,6 +268,8 @@ export default function AdminUsageScreen() {
       const data = await getDailyUsageStats(rangeDays);
       setRows(Array.isArray(data?.rows) ? data.rows : []);
       setSummary(data?.summary || null);
+      setUsers(Array.isArray(data?.users) ? data.users : null);
+      setEvents(data?.events && typeof data.events === 'object' ? data.events : null);
     } catch (err) {
       setError(err?.message || 'Failed to load usage stats.');
     } finally {
@@ -386,6 +428,62 @@ export default function AdminUsageScreen() {
                   );
                 })
               )}
+            </View>
+
+            <View style={styles.card}>
+              <TouchableOpacity style={styles.disclosure} onPress={() => setShowActions(value => !value)} accessibilityRole="button" accessibilityLabel="Tracked actions" accessibilityState={{ expanded: showActions }}>
+                <Text style={styles.cardTitle}>Tracked Actions</Text>
+                <MaterialCommunityIcons name={showActions ? 'chevron-up' : 'chevron-down'} size={24} color={theme.colors.text} />
+              </TouchableOpacity>
+              {showActions && !events && <Text style={styles.userDetail}>Action breakdown is unavailable.</Text>}
+              {showActions && events && TRACKED_ACTIONS.map(([event, label]) => (
+                <View key={event} style={styles.breakdownRow}>
+                  <Text style={[styles.rowLeft, { flex: 1, textTransform: 'none' }]}>{label}</Text>
+                  <Text style={styles.rowRight}>{Number(events[event] || 0)}</Text>
+                </View>
+              ))}
+            </View>
+
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Usage By User</Text>
+              {loading ? (
+                <ActivityIndicator color={theme.colors.accentMid} />
+              ) : !users ? (
+                <Text style={styles.userDetail}>Per-user activity is unavailable.</Text>
+              ) : users.length === 0 ? (
+                <Text style={styles.userDetail}>No per-user activity recorded for this period.</Text>
+              ) : users.map(user => {
+                const expanded = expandedUserId === user.uid;
+                return (
+                  <View key={user.uid} style={{ borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.primaryDark }}>
+                    <TouchableOpacity style={styles.disclosure} onPress={() => setExpandedUserId(expanded ? null : user.uid)} accessibilityRole="button" accessibilityLabel={`Activity for ${user.displayName}`} accessibilityState={{ expanded }}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.userName}>{user.displayName}</Text>
+                        <Text style={styles.userDetail}>{user.activeDays} active {user.activeDays === 1 ? 'day' : 'days'} · {user.totalCount} events</Text>
+                        {user.lastActiveDay ? <Text style={styles.userDetail}>Last active: {formatDateLabel(user.lastActiveDay)}</Text> : null}
+                      </View>
+                      <MaterialCommunityIcons name={expanded ? 'chevron-up' : 'chevron-down'} size={24} color={theme.colors.text} />
+                    </TouchableOpacity>
+                    {expanded && (
+                      <View style={{ paddingBottom: 8 }}>
+                        {USAGE_TYPES.map(type => (
+                          <View key={type} style={styles.breakdownRow}>
+                            <Text style={styles.rowLeft}>{type}</Text>
+                            <Text style={styles.rowRight}>{Number(user.counts?.[type] || 0)}</Text>
+                          </View>
+                        ))}
+                        {TRACKED_ACTIONS.filter(([event]) => Number(user.events?.[event] || 0) > 0).map(([event, label]) => (
+                          <View key={event} style={styles.breakdownRow}>
+                            <Text style={[styles.rowLeft, { flex: 1, textTransform: 'none' }]}>{label}</Text>
+                            <Text style={styles.rowRight}>{Number(user.events[event])}</Text>
+                          </View>
+                        ))}
+                      </View>
+                    )}
+                  </View>
+                );
+              })}
+              {users && <Text style={styles.userDetail}>Per-user tracking starts when the updated analytics service is enabled.</Text>}
             </View>
           </>
         )}

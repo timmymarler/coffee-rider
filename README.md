@@ -52,3 +52,4 @@ Join our community of developers creating universal apps.
 ## Project Notes
 
 - Background BLE lock-screen behavior was intentionally deferred for release safety. See [BACKGROUND_BLE_LOCKSCREEN_PLAN.md](BACKGROUND_BLE_LOCKSCREEN_PLAN.md) for rationale and the implementation plan.
+- The admin usage dashboard includes aggregate action counts and per-user daily counts. Per-user history begins when the updated analytics functions are deployed; search text, locations, and event metadata are not recorded in these counts. Deploy and verify the `usageUserDaily.expiresAt` Firestore TTL policy before enabling per-user recording: records expire after 90 days, with deletion managed asynchronously by Firestore. Review the privacy notice and account-deletion requirements before enabling this collection. The dashboard requires an updated app, and analytics functions and TTL configuration require separate deployment.

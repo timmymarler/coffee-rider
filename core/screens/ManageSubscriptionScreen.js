@@ -32,6 +32,14 @@ export default function ManageSubscriptionScreen() {
   const subscriptionProvider = String(subscription?.provider || '').toLowerCase();
   const isAppleManagedSubscription = subscriptionProvider === 'apple_iap' || subscriptionProvider === 'apple';
 
+  const handleBack = () => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/profile');
+    }
+  };
+
   const openAppleSubscriptionManagement = async () => {
     try {
       const canOpen = await Linking.canOpenURL(APPLE_SUBSCRIPTIONS_MANAGEMENT_URL);
@@ -54,14 +62,18 @@ export default function ManageSubscriptionScreen() {
 
     try {
       setCancelling(true);
+      if (subscriptionProvider === 'stripe' && !subscription?.stripeSubscriptionId) {
+        throw new Error('Unable to find your Stripe subscription. Please contact support.');
+      }
       await cancelSubscription({
         userId: user.uid,
         stripeSubscriptionId: subscription.stripeSubscriptionId,
       });
-      Alert.alert(
-        'Cancellation Scheduled',
-        `You will keep Pro access until ${formatDate(subscription.renewalDate) || 'the next renewal date'}.`
-      );
+      if (subscription.stripeSubscriptionId) {
+        Alert.alert('Cancellation Scheduled', `You will keep Pro access until ${renewalDateLabel}.`);
+      } else {
+        Alert.alert('Subscription Cancelled', 'Your subscription has been cancelled.');
+      }
     } catch (err) {
       console.error('[Subscription] Failed to cancel subscription', err);
       Alert.alert('Error', err?.message || 'Failed to cancel subscription');
@@ -84,7 +96,7 @@ export default function ManageSubscriptionScreen() {
     return normalized.toUpperCase();
   };
 
-  const renewalDateLabel = formatDate(subscription?.renewalDate) || 'the next renewal date';
+  const renewalDateLabel = formatDate(isCurrentlyInTrial ? (subscription?.trialEndsAt || subscription?.renewalDate) : subscription?.renewalDate) || 'the next renewal date';
 
   if (!hasActiveSubscription && !isCurrentlyInTrial) {
     return (
@@ -103,7 +115,7 @@ export default function ManageSubscriptionScreen() {
           </Text>
           <Pressable
             style={[styles.button, { backgroundColor: theme.colors.primary }]}
-            onPress={() => router.back()}
+            onPress={handleBack}
           >
             <Text style={[styles.buttonText, { color: theme.colors.primaryDark }]}>
               Back to Subscriptions
@@ -173,8 +185,8 @@ export default function ManageSubscriptionScreen() {
         <ProFeatures theme={theme} />
       </View>
 
-      {/* Cancel Button (only for paid subscriptions, not trials) */}
-      {hasActiveSubscription && !isCurrentlyInTrial && (
+      {/* Subscription management */}
+      {hasActiveSubscription && (
         <View style={styles.section}>
           {isAppleManagedSubscription ? (
             <Pressable
@@ -294,7 +306,7 @@ export default function ManageSubscriptionScreen() {
       <View style={styles.section}>
         <Pressable
           style={[styles.button, { backgroundColor: theme.colors.primaryLight }]}
-          onPress={() => router.back()}
+          onPress={handleBack}
         >
           <Text style={[styles.buttonText, { color: theme.colors.text }]}>
             Back

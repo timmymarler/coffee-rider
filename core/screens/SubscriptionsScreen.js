@@ -30,6 +30,8 @@ export default function SubscriptionsScreen({ requiredToContinue = false } = {})
   const router = useRouter();
   const { user, refreshProfile } = useContext(AuthContext);
   const { subscription, isSubscribed, isInTrial, getTrialDaysRemaining, loading } = useContext(SubscriptionContext);
+  const entitlementStateRef = useRef({ isSubscribed, isInTrial });
+  entitlementStateRef.current = { isSubscribed, isInTrial };
   const theme = useTheme();
   const [selectedPlan, setSelectedPlan] = useState(null);
   const [processing, setProcessing] = useState(false);
@@ -61,7 +63,7 @@ export default function SubscriptionsScreen({ requiredToContinue = false } = {})
     for (let attempt = 1; attempt <= ENTITLEMENT_SYNC_MAX_ATTEMPTS; attempt += 1) {
       await refreshProfile();
 
-      if (isSubscribed() || isInTrial()) {
+      if (entitlementStateRef.current.isSubscribed() || entitlementStateRef.current.isInTrial()) {
         return true;
       }
 
@@ -71,7 +73,7 @@ export default function SubscriptionsScreen({ requiredToContinue = false } = {})
     }
 
     return false;
-  }, [isInTrial, isSubscribed, refreshProfile]);
+  }, [refreshProfile]);
 
   const handleApplePurchase = async (planId) => {
     try {
@@ -299,7 +301,7 @@ export default function SubscriptionsScreen({ requiredToContinue = false } = {})
 
       {/* Pricing & Management */}
       <View style={styles.section}>
-        {hasActiveSubscription && !isCurrentlyInTrial ? (
+        {hasActiveSubscription ? (
           <>
             <Text style={[styles.sectionTitle, { color: theme.colors.text }]}> 
               Manage your subscription

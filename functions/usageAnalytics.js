@@ -15,6 +15,13 @@ const firestore = admin.firestore();
 const { FieldValue } = admin.firestore;
 
 const ALLOWED_TYPES = new Set(['search', 'route', 'photo', 'navigation', 'other']);
+const TRACKED_EVENTS = new Set([
+  'search_query', 'place_card_opened', 'google_place_rating_fetch', 'google_place_photos_fetch',
+  'photo_scrolled', 'image_upload', 'route_mapped', 'route_saved', 'route_updated', 'ride_saved',
+  'auto_reroute_skipped_behind_waypoint', 'auto_reroute_blocked_cooldown',
+  'auto_reroute_blocked_session_cap', 'auto_reroute_blocked_daily_cap', 'auto_reroute_attempt',
+  'follow_me_started', 'group_ride_started',
+]);
 const SUBSCRIPTION_PROVIDERS = new Set(['stripe', 'apple_iap']);
 
 function getTodayKey() {
@@ -134,8 +141,10 @@ export const trackUsageEvent = functions
     const roleKey = typeof userRole === 'string' ? userRole : 'unknown';
 
     const docRef = firestore.doc(`usageDaily/${dayKey}`);
+    const userDocRef = docRef.collection('usageUserDaily').doc(uid);
+    const batch = firestore.batch();
 
-    await docRef.set({
+    batch.set(docRef, {
       dayKey,
       createdAt: FieldValue.serverTimestamp(),
     }, { merge: true });
@@ -148,7 +157,15 @@ export const trackUsageEvent = functions
       [`roles.${roleKey}`]: FieldValue.increment(1),
     };
 
-    await docRef.update(payload);
+    batch.update(docRef, payload);
+    batch.set(userDocRef, {
+      updatedAt: FieldValue.serverTimestamp(),
+      expiresAt: admin.firestore.Timestamp.fromMillis(new Date(`${dayKey}T00:00:00.000Z`).getTime() + 90 * 24 * 60 * 60 * 1000),
+      totalCount: FieldValue.increment(1),
+      counts: { [type]: FieldValue.increment(1) },
+      events: { [TRACKED_EVENTS.has(event) ? event : 'unknown']: FieldValue.increment(1) },
+    }, { merge: true });
+    await batch.commit();
 
     return { ok: true, dayKey, type, event };
   });
@@ -192,8 +209,12 @@ export const getDailyUsageStats = functions
     ]);
 
     const statsByDay = new Map();
+    const eventTotals = Object.fromEntries(Array.from(TRACKED_EVENTS, event => [event, 0]));
     snap.docs.forEach((docSnap) => {
       const row = docSnap.data() || {};
+      if (typeof row.dayKey === 'string' && row.dayKey >= startKey && row.dayKey <= endKey) {
+        for (const event of TRACKED_EVENTS) eventTotals[event] += Number(row.events?.[event]) || 0;
+      }
       statsByDay.set(row.dayKey, {
         dayKey: row.dayKey,
         totalCount: Number(row.totalCount || 0),
@@ -206,6 +227,40 @@ export const getDailyUsageStats = functions
         },
       });
     });
+
+    const userDayDocs = snap.docs.filter(docSnap => {
+      const dayKey = docSnap.data()?.dayKey;
+      return typeof dayKey === 'string' && dayKey >= startKey && dayKey <= endKey;
+    });
+    const userSnapshots = await Promise.all(userDayDocs.map(docSnap => docSnap.ref.collection('usageUserDaily').get()));
+    const userTotals = new Map();
+    userSnapshots.forEach((userSnapshot, index) => {
+      const dayKey = userDayDocs[index].data()?.dayKey;
+      userSnapshot.docs.forEach(userDoc => {
+        const row = userDoc.data() || {};
+        const totals = userTotals.get(userDoc.id) || {
+          uid: userDoc.id, totalCount: 0, activeDays: 0, lastActiveDay: null,
+          counts: { search: 0, route: 0, photo: 0, navigation: 0, other: 0 }, events: {},
+        };
+        totals.totalCount += Number(row.totalCount) || 0;
+        totals.activeDays += 1;
+        if (typeof dayKey === 'string' && (!totals.lastActiveDay || dayKey > totals.lastActiveDay)) totals.lastActiveDay = dayKey;
+        for (const type of ALLOWED_TYPES) totals.counts[type] += readTypeCount(row, type);
+        for (const [event, count] of Object.entries(row.events || {})) {
+          if (TRACKED_EVENTS.has(event) || event === 'unknown') {
+            totals.events[event] = (totals.events[event] || 0) + (Number(count) || 0);
+          }
+        }
+        userTotals.set(userDoc.id, totals);
+      });
+    });
+    const users = await Promise.all(Array.from(userTotals.values(), async totals => {
+      const userSnap = await firestore.doc(`users/${totals.uid}`).get();
+      const profile = userSnap.data() || {};
+      const displayName = [profile.displayName, profile.email].find(value => typeof value === 'string' && value.trim());
+      return { ...totals, displayName: displayName?.trim() || 'Unknown user' };
+    }));
+    users.sort((first, second) => second.totalCount - first.totalCount || first.displayName.localeCompare(second.displayName));
 
     let newAppleSubscriptions = 0;
     let newAndroidSubscriptions = 0;
@@ -272,6 +327,8 @@ export const getDailyUsageStats = functions
         newAndroidSubscriptions,
       },
       rows: daysList,
+      users,
+      events: eventTotals,
       generatedAt: new Date().toISOString(),
     };
   });
