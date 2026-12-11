@@ -35,6 +35,7 @@ import android.media.AudioAttributes
 import com.tomtom.sdk.navigation.guidance.InstructionPhase
 import com.tomtom.sdk.navigation.guidance.instruction.GuidanceInstruction
 import com.tomtom.sdk.navigation.guidance.instruction.ExitRoundaboutGuidanceInstruction
+import com.tomtom.sdk.navigation.guidance.instruction.ExitHighwayGuidanceInstruction
 import com.tomtom.sdk.navigation.guidance.instruction.RoundaboutGuidanceInstruction
 import com.tomtom.sdk.navigation.guidance.instruction.TurnGuidanceInstruction
 import com.tomtom.quantity.Distance
@@ -576,6 +577,16 @@ class TomTomNavigationModule(
         val road = instruction.nextSignificantRoad?.name.orEmpty()
         putString("maneuver", maneuver)
         putString("instruction", maneuver.toInstructionVerb() + if (road.isBlank()) "" else " onto $road")
+      } else if (instruction is ExitHighwayGuidanceInstruction) {
+        val direction = instruction.exitDirection.toString().uppercase()
+        val maneuver = if (direction == "LEFT") "TAKE_EXIT_LEFT" else "TAKE_EXIT_RIGHT"
+        val exitNumber = instruction.signpost?.exitNumber.orEmpty()
+        val exitName = instruction.signpost?.exitName.orEmpty()
+        val toward = instruction.signpost?.towardName.orEmpty()
+        val road = instruction.nextSignificantRoad?.name.orEmpty()
+        val target = listOf(exitNumber, exitName, toward, road).firstOrNull(String::isNotBlank)
+        putString("maneuver", maneuver)
+        putString("instruction", if (target.isNullOrBlank()) "Take the slip road" else "Take the slip road toward $target")
       }
       putDouble("routeOffsetMeters", instruction.routeOffset.inWholeMeters().toDouble())
       putDouble("latitude", instruction.maneuverPoint.latitude)

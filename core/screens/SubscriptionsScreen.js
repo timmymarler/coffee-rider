@@ -539,8 +539,11 @@ function PricingCard({ plan, isSelected, onPress, processing, isPopular, theme, 
         },
         processing && styles.buttonDisabled,
       ]}
-        onPress={onPress}
-        disabled={processing || disabled}
+      accessibilityRole="button"
+      accessibilityLabel={`${plan.name}, ${plan.price} ${plan.period}. Subscribe now`}
+      accessibilityState={{ disabled: processing || disabled }}
+      onPress={onPress}
+      disabled={processing || disabled}
     >
       {isPopular && (
         <View style={[styles.popularBadge, { backgroundColor: theme.colors.primary }]}>
@@ -564,7 +567,7 @@ function PricingCard({ plan, isSelected, onPress, processing, isPopular, theme, 
       </View>
       <Text style={[styles.trialNote, { color: theme.colors.textLight, marginBottom: 12 }]}>New subscribers pay £0.00 today, then {plan.price} {plan.period} after the free trial</Text>
 
-      <Pressable
+      <View
         style={[
           {
             backgroundColor: theme.colors.accentMid,
@@ -578,8 +581,6 @@ function PricingCard({ plan, isSelected, onPress, processing, isPopular, theme, 
           },
           processing && { opacity: 0.5 },
         ]}
-        onPress={onPress}
-        disabled={processing || disabled}
       >
         {processing ? (
           <ActivityIndicator color={theme.colors.primary} size="small" />
@@ -591,7 +592,7 @@ function PricingCard({ plan, isSelected, onPress, processing, isPopular, theme, 
             </Text>
           </>
         )}
-      </Pressable>
+      </View>
 
     </Pressable>
   );

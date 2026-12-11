@@ -46,11 +46,16 @@ const panelSource = screenSource.match(/const nextManeuver = sdkRoundaboutExit[\
 assert.ok(panelSource, 'Directions panel selects its maneuver and instruction together');
 const getPanelInstruction = new Function('sdkRoundaboutExit', 'sdkRoundaboutEntry', 'sdkNavigationEnabled', 'sdkInstruction', 'step', 'sdkRoundaboutPanel', 'getEffectiveInstructionText', `${panelSource[0]}; return { maneuver: nextManeuver, text: effectiveInstruction };`);
 const staleRoundaboutStep = { nextManeuver: 'ROUNDABOUT_ENTER', nextInstruction: 'Take exit 2' };
-for (const maneuver of ['TURN_LEFT', 'TURN_RIGHT', 'TURN_SHARP_LEFT', 'TURN_SLIGHT_RIGHT', 'U_TURN']) {
+for (const maneuver of ['TURN_LEFT', 'TURN_RIGHT', 'TURN_SHARP_LEFT', 'TURN_SLIGHT_RIGHT', 'U_TURN', 'TAKE_EXIT_LEFT', 'TAKE_EXIT_RIGHT']) {
   const instruction = `SDK ${maneuver}`;
   assert.deepEqual(getPanelInstruction(false, false, true, { maneuver, instruction }, staleRoundaboutStep, null, () => 'Take exit 2'), { maneuver, text: instruction });
 }
 assert.deepEqual(getPanelInstruction(false, false, false, { maneuver: 'TURN_LEFT', instruction: 'Turn left' }, staleRoundaboutStep, null, () => 'Take exit 2'), { maneuver: 'ROUNDABOUT_ENTER', text: 'Take exit 2' });
+const nativeModuleSource = fs.readFileSync(new URL('../android/app/src/main/java/com/timmy/marler/coffeerider/TomTomNavigationModule.kt', import.meta.url), 'utf8');
+assert.match(nativeModuleSource, /instruction is ExitHighwayGuidanceInstruction/);
+assert.match(nativeModuleSource, /"TAKE_EXIT_LEFT" else "TAKE_EXIT_RIGHT"/);
+assert.match(nativeModuleSource, /Take the slip road toward \$target/);
+assert.match(screenSource, /!sdkInstruction\?\.maneuver\) return null/);
 const displayAngleSource = screenSource.match(/function getRoundaboutExitAngleDegrees\([\s\S]*?\n\}/);
 assert.ok(displayAngleSource, 'Roundabout display angle helper exists');
 const displayAngle = new Function(`${displayAngleSource[0]}; return getRoundaboutExitAngleDegrees;`)();

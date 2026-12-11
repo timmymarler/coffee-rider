@@ -668,6 +668,8 @@ const FREE_DAILY_ROUTE_PLAN_COUNTER_PREFIX = "@coffee_rider_daily_route_plans";
     UTURN: U_TURN_LEFT_META,
     MAKE_U_TURN: U_TURN_LEFT_META,
     TAKE_EXIT: { icon: "arrow-top-left-thick", label: "Take the exit" },
+    TAKE_EXIT_LEFT: { icon: "arrow-left-bottom", label: "Take the left exit" },
+    TAKE_EXIT_RIGHT: { icon: "arrow-right-bottom", label: "Take the right exit" },
     ROUNDABOUT_ENTER: { icon: "rotate-right", label: "Enter roundabout" },
     ROUNDABOUT_EXIT: { icon: "rotate-right", label: "Exit roundabout" },
     ROUNDABOUT_ENTER_LEFT: { icon: "rotate-right", label: "Enter roundabout (left)" },
@@ -8052,7 +8054,7 @@ function getStepCompletionThresholds(step = null) {
     const sdkRoundaboutExit = sdkNavigationEnabled && sdkInstructionType === "ExitRoundaboutGuidanceInstruction";
     const sdkRoundaboutEntry = sdkNavigationEnabled && sdkInstructionType === "RoundaboutGuidanceInstruction";
     const sdkRoundaboutPanel = sdkNavigationEnabled ? getSdkRoundaboutPanel(sdkInstruction) : null;
-    if (!step && !sdkRoundaboutExit && !sdkRoundaboutEntry) return null;
+    if (!step && !sdkRoundaboutExit && !sdkRoundaboutEntry && !sdkInstruction?.maneuver) return null;
     step ||= {};
     if (sdkRoundaboutPanel) {
       step = {
