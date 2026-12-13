@@ -49,11 +49,17 @@ assert.deepEqual(getInviteStart({ ...inviteArgs, explicitStart: later }), { star
 assert.deepEqual(getInviteStart({ ...inviteArgs, position: { latitude: 52.3, longitude: -0.5 } }), { start: null, needsReplan: true });
 assert.deepEqual(getInviteStart({ ...inviteArgs, position: null }), { start: null, needsReplan: false });
 assert.deepEqual(getInviteStart({ ...inviteArgs, routeCoords: [] }), { start: null, needsReplan: false });
+const snappedRoute = [{ latitude: 52.101, longitude: -0.5 }, selectedCoords[1]];
+assert.deepEqual(getInviteStart({ ...inviteArgs, routeCoords: snappedRoute, plannedOrigin: currentPosition }), { start: currentPosition, needsReplan: false }, 'A road-snapped route must not be mistaken for movement');
+assert.deepEqual(getInviteStart({ ...inviteArgs, plannedOrigin: { latitude: 52.1, longitude: -0.5, accuracy: 30 }, position: { latitude: 52.1003, longitude: -0.5, accuracy: 25 } }), { start: { latitude: 52.1003, longitude: -0.5 }, needsReplan: false }, 'GPS accuracy is allowed for');
+assert.deepEqual(getInviteStart({ ...inviteArgs, plannedOrigin: { latitude: 52.1, longitude: -0.5, accuracy: 30 }, position: { latitude: 52.102, longitude: -0.5, accuracy: 25 } }), { start: null, needsReplan: true }, 'Genuine movement still requires a reviewed replan');
+assert.deepEqual(getInviteStart({ ...inviteArgs, plannedOrigin: { latitude: 52.1, longitude: -0.5, accuracy: 10000 }, position: { latitude: 52.102, longitude: -0.5, accuracy: 10000 } }), { start: null, needsReplan: true }, 'Poor accuracy cannot bypass the movement limit');
 assert.equal(canFollowSelectedRoute(selectedCoords, [{}], { latitude: 52.1, longitude: -0.5 }, distance), true);
 assert.equal(canFollowSelectedRoute(selectedCoords, [{}], { latitude: 52.3, longitude: -0.5 }, distance), false);
 assert.equal(canFollowSelectedRoute(selectedCoords, [], { latitude: 52.1, longitude: -0.5 }, distance), false);
 assert.equal(canFollowSelectedRoute([null, selectedCoords[1]], [{}], { latitude: 52.1, longitude: -0.5 }, distance), false);
 assert.equal(canFollowSelectedRoute(selectedCoords, [{}], null, distance), false);
+assert.equal(canFollowSelectedRoute(snappedRoute, [{}], currentPosition, distance, currentPosition), true, 'Starting navigation retains a selected route with a road-snapped origin');
 const ready = { pendingRideId: 'ride-1', activeRideId: 'ride-1', userLocation: { latitude: 52.1, longitude: -0.5 }, mapReady: true, routeDestination: origin, waypointCount: 0 };
 assert.equal(isSharedRideReady(ready), true);
 assert.equal(isSharedRideReady({ ...ready, activeRideId: 'different' }), false);
@@ -84,6 +90,7 @@ const makeInviteHandler = new Function('Alert', 'getInviteStart', 'isSavedRouteS
 	const routeDestination = null;
 	const routeFittedRef = { current: true };
 	const routeRequestId = { current: 0 };
+	const lastAppliedRouteOriginRef = { current: null };
 	const userTravelMode = 'motorcycle';
 	const userRouteType = 'curvy';
 	const avoidMotorways = false;
@@ -106,6 +113,61 @@ replanButton.onPress();
 assert.equal(inviteModalVisible, false);
 assert.equal(replannedRoute.destination, null, 'Waypoint-only destination is not duplicated');
 assert.deepEqual(replannedRoute.waypoints, [{ latitude: 52.2, longitude: -0.5 }]);
+const makeSuccessfulInviteHandler = new Function('dependencies', 'getInviteStart', 'isSavedRouteStart', 'needsRouteStartApproach', 'distanceBetweenMeters', `
+	const { Alert, saveRoute, shareRoute, activateSharedRoute, sendRideInvites, startActiveRide, activateFollowMe } = dependencies;
+	const sendingRideInvite = false;
+	const rideInviteGroupId = 'group';
+	const user = { uid: 'organiser', displayName: 'Rider' };
+	const routeCoords = ${JSON.stringify(snappedRoute)};
+	const lastEncodedPolyline = routeCoords;
+	const routeMeta = { distanceMeters: 1000, durationSeconds: 100 };
+	const rideInviteMembers = [{ uid: 'recipient' }];
+	const rideInviteRecipientMode = 'group';
+	const rideInviteRouteName = 'Ride';
+	const rideInviteGroups = [{ id: 'group' }];
+	const rideInviteStartTime = '';
+	const manualStartPoint = null;
+	const waypoints = [];
+	const userLocation = ${JSON.stringify(currentPosition)};
+	const lastAppliedRouteOriginRef = { current: userLocation };
+	const routeFittedRef = { current: true };
+	const routeRequestId = { current: 0 };
+	const routeDestination = { latitude: 52.2, longitude: -0.5 };
+	const userTravelMode = 'motorcycle';
+	const userRouteType = 'curvy';
+	const avoidMotorways = false;
+	const avoidOptions = {};
+	const currentTheme = 'rider';
+	const customHilliness = 'normal';
+	const customWindingness = 'normal';
+	const routeSteps = [{ nextManeuver: 'TURN_RIGHT' }];
+	const auth = { profile: { displayName: 'Rider' } };
+	const capabilities = { canSaveRoutes: true };
+	const getFinalDestination = () => routeDestination;
+	const mapRoute = () => { throw new Error('Selected route must not be replanned'); };
+	const setSendingRideInvite = () => {};
+	const setPreserveLoadedRouteForNextRide = () => {};
+	const setCurrentLoadedRouteId = () => {};
+	const setShowRideInviteModal = () => {};
+	const setPostbox = () => {};
+	${inviteHandlerSource[0].replace(/\n\nfunction getStepIndexForProgress$/, '')}
+	return handleSendRideInvitation;
+`);
+let savedInvite;
+let sentInvite;
+let followReason;
+await makeSuccessfulInviteHandler({
+	Alert: { alert: () => { throw new Error('Unexpected replan warning'); } },
+	saveRoute: async payload => { savedInvite = payload; return { id: 'route-1' }; },
+	shareRoute: async () => {}, activateSharedRoute: async () => {},
+	sendRideInvites: async payload => { sentInvite = payload; },
+	startActiveRide: async () => true,
+	activateFollowMe: async ({ reason }) => { followReason = reason; },
+}, getInviteStart, isSavedRouteStart, needsRouteStartApproach, distance)();
+assert.deepEqual(savedInvite.origin, { lat: currentPosition.latitude, lng: currentPosition.longitude });
+assert.deepEqual(savedInvite.polyline, snappedRoute, 'The selected route geometry is saved unchanged');
+assert.equal(sentInvite.routeId, 'route-1');
+assert.equal(followReason, 'ride-invitation-sent');
 const followStartSource = screen.match(/if \(justEnabledFollowMe\) \{[\s\S]*?return; \/\/ Exit early, don't do off-route checking on first run\n    \}/);
 assert.ok(followStartSource, 'Follow Me start logic exists');
 const followStart = new Function('routeCoords', 'routeSteps', 'userLocation', 'mapRoute', 'canFollowSelectedRoute', 'distanceBetweenMeters', 'options', `
@@ -113,6 +175,7 @@ const followStart = new Function('routeCoords', 'routeSteps', 'userLocation', 'm
 	const autoRerouteSessionCountRef = { current: 0 };
 	const autoRerouteNoticeRef = { current: null };
 	const routeRequestId = { current: 0 };
+	const lastAppliedRouteOriginRef = { current: options?.plannedOrigin || null };
 	const routeDestination = { latitude: 52.2, longitude: -0.5 };
 	const waypoints = options?.waypoints || [];
 	const userTravelMode = 'motorcycle';
@@ -130,6 +193,8 @@ let replanCount = 0;
 const replan = () => { replanCount += 1; return Promise.resolve(true); };
 followStart(selectedCoords, [{}], { latitude: 52.1, longitude: -0.5 }, replan, canFollowSelectedRoute, distance);
 assert.equal(replanCount, 0, 'Follow Me retains the selected route at its start');
+followStart(snappedRoute, [{}], currentPosition, replan, canFollowSelectedRoute, distance, { plannedOrigin: currentPosition });
+assert.equal(replanCount, 0, 'Follow Me retains the selected road-snapped route');
 followStart(selectedCoords, [{}], { latitude: 52.3, longitude: -0.5 }, replan, canFollowSelectedRoute, distance);
 assert.equal(replanCount, 1, 'A distant start still recalculates the full route');
 let approachPosition;

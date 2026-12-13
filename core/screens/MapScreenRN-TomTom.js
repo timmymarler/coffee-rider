@@ -2451,6 +2451,7 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
   const estimatedSpeedRef = useRef(0); // Estimated speed in m/s (from recent updates)
   const positionSmoothingRef = useRef(null); // Smoothed position for Kalman-like filtering
   const lastRouteBuildLocationRef = useRef(null); // Track location used for last route build to avoid excessive rebuilds
+  const lastAppliedRouteOriginRef = useRef(null);
   const lastRouteTypeRef = useRef(null); // Track the route type used for last route build to rebuild when it changes
   const lastRouteTelemetryRef = useRef({ signature: null, trackedAt: 0 });
   const lastRoutePreferencesRef = useRef(null);
@@ -3406,7 +3407,7 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
       return;
     }
     const explicitStart = manualStartPoint || (isSavedRouteStart(waypoints[0]) ? waypoints[0] : null);
-    const inviteStart = getInviteStart({ explicitStart, position: userLocation, routeCoords, distanceBetweenMeters });
+    const inviteStart = getInviteStart({ explicitStart, position: userLocation, routeCoords, plannedOrigin: lastAppliedRouteOriginRef.current, distanceBetweenMeters });
     if (inviteStart.needsReplan) {
       Alert.alert("Route start changed", "Your location has changed since this route was planned. Replan and check your chosen option before inviting riders.", [
         { text: "Cancel", style: "cancel" },
@@ -5140,7 +5141,7 @@ function getStepCompletionThresholds(step = null) {
       autoRerouteSessionCountRef.current = 0;
       autoRerouteNoticeRef.current = { reason: null, shownAt: 0 };
 
-      if (canFollowSelectedRoute(routeCoords, routeSteps, userLocation, distanceBetweenMeters)) {
+      if (canFollowSelectedRoute(routeCoords, routeSteps, userLocation, distanceBetweenMeters, lastAppliedRouteOriginRef.current)) {
         return;
       }
 
@@ -5946,6 +5947,7 @@ function getStepCompletionThresholds(step = null) {
 
   function clearRoute() {
     console.log('[clearRoute] Clearing route');
+    lastAppliedRouteOriginRef.current = null;
     sharedApproachPendingRef.current = null;
     setRouteAlternatives([]);
     setSelectedRoundTripId(null);
@@ -7054,6 +7056,10 @@ function getStepCompletionThresholds(step = null) {
       });
       return false;
     }
+    lastAppliedRouteOriginRef.current = {
+      ...startCoord,
+      accuracy: Number.isFinite(origin?.accuracy) ? origin.accuracy : null,
+    };
     
     // DEBUG: Log the start and end points of the polyline
     if (simplified.length > 0) {

@@ -43,10 +43,10 @@ export function needsRouteStartApproach(start, position, distanceBetweenMeters) 
   return !Number.isFinite(distance) || distance > ROUTE_START_ARRIVAL_METERS;
 }
 
-export function canFollowSelectedRoute(routeCoords, routeSteps, position, distanceBetweenMeters) {
+export function canFollowSelectedRoute(routeCoords, routeSteps, position, distanceBetweenMeters, plannedOrigin = null) {
   return Array.isArray(routeCoords) && routeCoords.length > 1 && Boolean(coordinates(routeCoords[0])) &&
     Array.isArray(routeSteps) && routeSteps.length > 0 &&
-    !needsRouteStartApproach(routeCoords[0], position, distanceBetweenMeters);
+    Boolean(getInviteStart({ position, routeCoords, plannedOrigin, distanceBetweenMeters }).start);
 }
 
 export function combineSharedRouteApproach(approach, shared, distanceBetweenMeters) {
@@ -74,13 +74,20 @@ export function combineSharedRouteApproach(approach, shared, distanceBetweenMete
   };
 }
 
-export function getInviteStart({ explicitStart, position, routeCoords, distanceBetweenMeters }) {
-  const plannedStart = coordinates(routeCoords?.[0]);
+export function getInviteStart({ explicitStart, position, routeCoords, plannedOrigin, distanceBetweenMeters }) {
+  const plannedStart = coordinates(plannedOrigin) || coordinates(routeCoords?.[0]);
   const selectedStart = coordinates(explicitStart);
   if (selectedStart) return { start: selectedStart, needsReplan: false };
   const currentPosition = coordinates(position);
   if (!currentPosition || !plannedStart) return { start: null, needsReplan: false };
-  if (needsRouteStartApproach(plannedStart, currentPosition, distanceBetweenMeters)) {
+  const reportedAccuracy = Math.max(
+    Number.isFinite(position?.accuracy) ? position.accuracy : 0,
+    Number.isFinite(plannedOrigin?.accuracy) ? plannedOrigin.accuracy : 0,
+    0,
+  );
+  const allowedDistance = ROUTE_START_ARRIVAL_METERS + Math.min(reportedAccuracy, 80);
+  const movedDistance = distanceBetweenMeters(plannedStart, currentPosition);
+  if (!Number.isFinite(movedDistance) || movedDistance > allowedDistance) {
     return { start: null, needsReplan: true };
   }
   return { start: currentPosition, needsReplan: false };
