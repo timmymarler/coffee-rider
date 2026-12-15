@@ -37,6 +37,7 @@ import {
     FlatList,
     Image,
     KeyboardAvoidingView,
+    Linking,
     Modal,
     Platform,
     Pressable,
@@ -119,9 +120,6 @@ export default function PlaceCard({
     return "";
   };
 
-  const initialStoredGooglePhotos = Array.isArray(place?.googlePhotoRefs)
-    ? place.googlePhotoRefs
-    : (Array.isArray(place?.photos?.google) ? place.photos.google : []);
   const initialStoredGoogleRating =
     typeof place?.googleRating === "number"
       ? place.googleRating
@@ -131,11 +129,11 @@ export default function PlaceCard({
       ? place.googleUserRatingsTotal
       : (typeof place?.userRatingsTotal === "number" ? place.userRatingsTotal : null);
 
-  const [googlePhotos, setGooglePhotos] = useState(initialStoredGooglePhotos);
+  const [googlePhotos, setGooglePhotos] = useState([]);
   const [googleRatingLive, setGoogleRatingLive] = useState(initialStoredGoogleRating);
   const [googleRatingCountLive, setGoogleRatingCountLive] = useState(initialStoredGoogleRatingCount);
   const [loadingGooglePhotos, setLoadingGooglePhotos] = useState(false);
-  const [allowGooglePhotoFetch, setAllowGooglePhotoFetch] = useState(false);
+  const [allowGooglePhotoFetch, setAllowGooglePhotoFetch] = useState({ placeId: null, allowed: false });
   const [attemptedGooglePhotoFetch, setAttemptedGooglePhotoFetch] = useState(false);
   const [hoursExpanded, setHoursExpanded] = useState(false);
   const [currentPlace, setCurrentPlace] = useState(place);
@@ -290,6 +288,7 @@ export default function PlaceCard({
   const scrollViewRef = useRef(null);
   const commentInputRef = useRef(null);
   const lastTrackedPhotoIndexRef = useRef(0);
+  const lastGooglePhotoFetchRef = useRef(null);
 
   const [suitabilityState, setSuitabilityState] = useState(defaultSuitability);
   const [amenitiesState, setAmenitiesState] = useState(defaultAmenities);
@@ -348,15 +347,13 @@ export default function PlaceCard({
   }, [safePlace?.id]);
 
   useEffect(() => {
-    const storedGooglePhotos = Array.isArray(safePlace.photos?.google)
-      ? safePlace.photos.google
-      : [];
+    lastGooglePhotoFetchRef.current = null;
+    setGooglePhotos([]);
     setAttemptedGooglePhotoFetch(false);
-    if (storedGooglePhotos.length > 0) {
-      setGooglePhotos(storedGooglePhotos);
-      setAttemptedGooglePhotoFetch(true);
-    }
+    setLoadingGooglePhotos(false);
+  }, [safePlace?.id, googlePlaceId]);
 
+  useEffect(() => {
     const storedRating =
       typeof safePlace.googleRating === "number"
         ? safePlace.googleRating
@@ -372,7 +369,7 @@ export default function PlaceCard({
     if (storedRatingCount !== null) {
       setGoogleRatingCountLive(storedRatingCount);
     }
-  }, [safePlace?.id, safePlace.photos?.google, safePlace.googleRating, safePlace.rating, safePlace.googleUserRatingsTotal, safePlace.userRatingsTotal]);
+  }, [safePlace?.id, safePlace.googleRating, safePlace.rating, safePlace.googleUserRatingsTotal, safePlace.userRatingsTotal]);
 
   useEffect(() => {
     if (!safePlace?.id) return;
@@ -393,14 +390,13 @@ export default function PlaceCard({
     if (!capabilities?.canViewGooglePhotos) return;
     if (!canUseGooglePlacesApi) return;
 
-    const hasStoredPhotos = Array.isArray(safePlace.photos?.google) && safePlace.photos.google.length > 0;
     const hasStoredRating =
       typeof safePlace.googleRating === "number" ||
       typeof safePlace.rating === "number" ||
       googleRatingLive !== null;
 
     // Avoid billable Google lookups when we already have stored data.
-    if ((googlePhotos.length > 0 || hasStoredPhotos) && hasStoredRating) return;
+    if (googlePhotos.length > 0 && hasStoredRating) return;
 
     let mounted = true;
 
@@ -412,11 +408,15 @@ export default function PlaceCard({
         allowMissingCoordinates: true,
         requireServerCheck: false,
       });
-      if (!allowedForPlace) return;
+      if (!mounted || !allowedForPlace) return;
 
       const crPhotoCount = Array.isArray(safePlace.photos?.cr) ? safePlace.photos.cr.length : 0;
-      const canFetchGooglePhotosNow = crPhotoCount === 0 || allowGooglePhotoFetch;
-      const needPhotos = GOOGLE_PLACE_PHOTOS_ENABLED && canFetchGooglePhotosNow && googlePhotos.length === 0 && !hasStoredPhotos;
+      const canFetchGooglePhotosNow = crPhotoCount === 0 || (
+        allowGooglePhotoFetch.placeId === safePlace.id &&
+        allowGooglePhotoFetch.allowed &&
+        photoIndex >= crPhotoCount - 1
+      );
+      const needPhotos = GOOGLE_PLACE_PHOTOS_ENABLED && canFetchGooglePhotosNow && googlePhotos.length === 0;
       const needRating = !hasStoredRating;
 
       if (!needPhotos && !needRating) {
@@ -431,7 +431,7 @@ export default function PlaceCard({
           });
         }
 
-        if (needPhotos) {
+        if (needPhotos && lastGooglePhotoFetchRef.current?.placeId !== googlePlaceId) {
           trackUsageEventSafe("photo", "google_place_photos_fetch", {
             cooldownMs: 1200,
             meta: { source: safePlace?.source || "unknown" },
@@ -442,19 +442,23 @@ export default function PlaceCard({
           ? (capabilities?.maxGooglePhotosPerPlace || 5)
           : 0;
         if (needPhotos) {
+          if (lastGooglePhotoFetchRef.current?.placeId !== googlePlaceId) {
+            lastGooglePhotoFetchRef.current = {
+              placeId: googlePlaceId,
+              promise: fetchGooglePhotoRefs(googlePlaceId, maxPhotosToFetch, {
+                latitude: safePlace?.latitude,
+                longitude: safePlace?.longitude,
+                context: "place_card_load_photos",
+              }),
+            };
+          }
           setLoadingGooglePhotos(true);
           setAttemptedGooglePhotoFetch(true);
         }
 
         const [refs, ratingInfo] = await Promise.all([
           needPhotos
-            ? (googlePhotos.length > 0
-              ? Promise.resolve(googlePhotos)
-              : fetchGooglePhotoRefs(googlePlaceId, maxPhotosToFetch, {
-                latitude: safePlace?.latitude,
-                longitude: safePlace?.longitude,
-                context: "place_card_load_photos",
-              }))
+            ? lastGooglePhotoFetchRef.current.promise
             : Promise.resolve([]),
           needRating ? fetchGoogleRating(googlePlaceId, {
             latitude: safePlace?.latitude,
@@ -473,28 +477,28 @@ export default function PlaceCard({
           setGoogleRatingCountLive(ratingInfo.userRatingCount);
         }
       } catch (error) {
-        if (needPhotos) setLoadingGooglePhotos(false);
+        if (mounted && needPhotos) setLoadingGooglePhotos(false);
         console.warn("[PlaceCard] Google details load failed:", error?.message || error);
       }
     }
 
     loadGoogleDetails();
     return () => (mounted = false);
-  }, [googlePlaceId, capabilities?.canViewGooglePhotos, capabilities?.maxGooglePhotosPerPlace, googlePhotos.length, googleRatingLive, safePlace.photos?.google, safePlace.photos?.cr, safePlace.googleRating, safePlace.rating, canUseGooglePlacesApi, allowGooglePhotoFetch]);
+  }, [safePlace?.id, googlePlaceId, capabilities?.canViewGooglePhotos, capabilities?.maxGooglePhotosPerPlace, googlePhotos.length, googleRatingLive, safePlace.photos?.cr?.length, safePlace.googleRating, safePlace.rating, safePlace?.latitude, safePlace?.longitude, canUseGooglePlacesApi, allowGooglePhotoFetch, photoIndex]);
 
   useEffect(() => {
     if (!safePlace?.id) return;
 
     const crPhotoCount = Array.isArray(safePlace.photos?.cr) ? safePlace.photos.cr.length : 0;
     if (crPhotoCount === 0) {
-      setAllowGooglePhotoFetch(true);
+      setAllowGooglePhotoFetch({ placeId: safePlace.id, allowed: true });
       return;
     }
 
     // Wait until the user reaches the last CR photo before enabling Google fetch.
     // For a single CR photo, index 0 is also the last photo.
-    setAllowGooglePhotoFetch(photoIndex >= crPhotoCount - 1);
-  }, [safePlace?.id, safePlace.photos?.cr, photoIndex]);
+    setAllowGooglePhotoFetch({ placeId: safePlace.id, allowed: photoIndex >= crPhotoCount - 1 });
+  }, [safePlace?.id, safePlace.photos?.cr?.length, photoIndex]);
 
   useEffect(() => {
     if (!safePlace?.id) return;
@@ -625,13 +629,17 @@ export default function PlaceCard({
   const crRatingCount = safePlace.crRatings?.count ?? 0;
   
   const rawGooglePhotos = useMemo(() => {
-    if (!canUseGooglePlacesApi) return [];
+    if (!GOOGLE_PLACE_PHOTOS_ENABLED || !canUseGooglePlacesApi || !capabilities.canViewGooglePhotos) return [];
     if (isInBlockedGoogleRegion(safePlace?.latitude, safePlace?.longitude)) return [];
-    if (!Array.isArray(safePlace.photos?.google)) return [];
-    return safePlace.photos.google
-      .map(ref => buildGooglePhotoUrl(ref))
-      .filter(Boolean);
-  }, [safePlace.photos, safePlace?.latitude, safePlace?.longitude, canUseGooglePlacesApi]);
+    if (!Array.isArray(googlePhotos)) return [];
+    return googlePhotos
+      .map(photo => ({
+        url: buildGooglePhotoUrl(photo.name),
+        authorAttributions: photo.authorAttributions,
+        isGooglePhoto: true,
+      }))
+      .filter(photo => photo.url);
+  }, [googlePhotos, safePlace?.latitude, safePlace?.longitude, canUseGooglePlacesApi, capabilities.canViewGooglePhotos]);
 
   const photos = useMemo(() => {
     const crPhotos = Array.isArray(safePlace.photos?.cr)
@@ -660,28 +668,16 @@ export default function PlaceCard({
   const combinedPhotos = useMemo(() => {
     const list = [];
     
-    if (!canUseGooglePlacesApi) {
-      if (Array.isArray(safePlace.photos.cr)) {
-        list.push(...safePlace.photos.cr);
-      }
-      return list;
-    }
-
     // Add CR photos first to reduce initial Google media calls.
     if (Array.isArray(safePlace.photos.cr)) {
       list.push(...safePlace.photos.cr);
     }
 
     // Add Google photos after CR photos.
-    if (Array.isArray(googlePhotos) && googlePhotos.length > 0) {
-      googlePhotos.forEach(photoRef => {
-        const url = buildGooglePhotoUrl(photoRef);
-        if (url) list.push(url);
-      });
-    }
+    list.push(...rawGooglePhotos);
     
     return list;
-  }, [googlePhotos, safePlace.photos.cr, canUseGooglePlacesApi]);
+  }, [rawGooglePhotos, safePlace.photos.cr]);
 
   const showUserPhotoUpgradeMessage =
     GOOGLE_PLACE_PHOTOS_ENABLED &&
@@ -947,9 +943,7 @@ export default function PlaceCard({
         regularOpeningHours: safePlace.regularOpeningHours || null,
         photos: {
           cr: [],
-          google: Array.isArray(place.googlePhotoRefs) && place.googlePhotoRefs.length
-            ? place.googlePhotoRefs
-            : (Array.isArray(googlePhotos) ? googlePhotos : []),        
+          google: [],
         },
         bikeBrew: bikeBrewChecked,
         updatedAt: serverTimestamp(),
@@ -1223,10 +1217,6 @@ export default function PlaceCard({
         googleSyncedAt: serverTimestamp(),
       };
 
-      if (googleData.photos?.length > 0) {
-        updatePayload["photos.google"] = googleData.photos.map(p => p.photo_reference);
-      }
-
       if (googleData.rating) {
         updatePayload.googleRating = googleData.rating;
       }
@@ -1315,7 +1305,7 @@ export default function PlaceCard({
             }
             renderItem={({ item }) => {
               const uri = typeof item === "string" ? item : item.url;
-              const isGooglePhoto = typeof item === "string";
+              const isGooglePhoto = typeof item !== "string" && item.isGooglePhoto === true;
 
               return (
                 <View style={styles.photoItem}>
@@ -1330,6 +1320,25 @@ export default function PlaceCard({
                       color="#fff"
                     />
                   </View>
+                  {isGooglePhoto && item.authorAttributions?.length > 0 && (
+                    <Text style={styles.photoAttribution}>
+                      {item.authorAttributions.map((author, index) => {
+                        const uri = typeof author.uri === "string" && author.uri.startsWith("//")
+                          ? `https:${author.uri}`
+                          : author.uri;
+                        return (
+                          <Text
+                            key={`${author.displayName}-${index}`}
+                            onPress={typeof uri === "string" && /^https:\/\//i.test(uri)
+                              ? () => Linking.openURL(uri).catch(() => {})
+                              : undefined}
+                          >
+                            {index > 0 ? ", " : ""}{author.displayName}
+                          </Text>
+                        );
+                      })}
+                    </Text>
+                  )}
                 </View>
               );
             }}
@@ -1953,6 +1962,15 @@ function createStyles(theme, isLandscape) {
       height: 18,
       borderRadius: 9,
       backgroundColor: "rgba(0,0,0,0.42)",
+    },
+    photoAttribution: {
+      position: "absolute",
+      left: 30,
+      right: 8,
+      bottom: 8,
+      color: "#fff",
+      fontSize: 10,
+      backgroundColor: "rgba(0,0,0,0.65)",
     },
     info: { padding: 12 },
     title: {

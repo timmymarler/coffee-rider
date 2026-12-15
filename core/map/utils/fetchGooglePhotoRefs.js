@@ -22,13 +22,21 @@ export async function fetchGooglePhotoRefs(placeId, limit = 1, options = {}) {
       }
     );
 
+    if (!res.ok) {
+      console.warn("[Google photos] Place details request failed:", res.status);
+      return [];
+    }
+
     const json = await res.json();
 
     if (!Array.isArray(json?.photos)) return [];
 
     return json.photos
-      .map(p => p.name)
-      .filter(Boolean)
+      .filter(photo => typeof photo?.name === "string" && photo.name.length > 0)
+      .map(photo => ({
+        name: photo.name,
+        authorAttributions: Array.isArray(photo.authorAttributions) ? photo.authorAttributions : [],
+      }))
       .slice(0, limit);
 
   } catch (e) {
