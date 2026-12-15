@@ -1,8 +1,8 @@
 {
   "name": "coffee-rider-v2",
   "main": "expo-router/entry",
-  "version": "2.32.15",
-  "buildNumber": "171",
+  "version": "2.32.16",
+  "buildNumber": "172",
   "scripts": {
     "start": "expo start --dev-client",
     "start:go": "expo start",

@@ -1,9 +1,35 @@
 import Constants from 'expo-constants';
 import { canUseGooglePlacesAccess } from "@core/google/googlePlacesAccess";
 const GOOGLE_KEY = Constants.expoConfig?.extra?.googlePlacesApiKey;
+const GOOGLE_PHOTO_REQUEST_INTERVAL_MS = 1000;
+let lastGooglePhotoRequestAt = 0;
+let googlePhotoRequestQueue = Promise.resolve();
+let googlePhotoDailyQuotaExceeded = false;
+
+export function isGooglePhotoDailyQuotaExceeded() {
+  return googlePhotoDailyQuotaExceeded;
+}
+
+function enqueueGooglePhotoRequest(url) {
+  const request = googlePhotoRequestQueue.then(async () => {
+    const waitMs = Math.max(
+      0,
+      GOOGLE_PHOTO_REQUEST_INTERVAL_MS - (Date.now() - lastGooglePhotoRequestAt)
+    );
+    if (waitMs > 0) {
+      await new Promise(resolve => setTimeout(resolve, waitMs));
+    }
+    lastGooglePhotoRequestAt = Date.now();
+    return fetch(url);
+  });
+  googlePhotoRequestQueue = request.catch(() => {});
+  return request;
+}
 
 export async function fetchGooglePhotoRefs(placeId, limit = 1, options = {}) {
   try {
+    if (googlePhotoDailyQuotaExceeded) return [];
+
     const allowed = await canUseGooglePlacesAccess({
       latitude: options?.latitude,
       longitude: options?.longitude,
@@ -34,7 +60,11 @@ export async function fetchGooglePhotoRefs(placeId, limit = 1, options = {}) {
     return json.photos
       .filter(photo => typeof photo?.name === "string" && photo.name.length > 0)
       .map(photo => ({
-        name: photo.name,
+        name: photo.name.startsWith("places/")
+          ? photo.name
+          : photo.name.startsWith("photos/")
+            ? `places/${placeId}/${photo.name}`
+            : `places/${placeId}/photos/${photo.name}`,
         authorAttributions: Array.isArray(photo.authorAttributions) ? photo.authorAttributions : [],
       }))
       .slice(0, limit);
@@ -42,5 +72,47 @@ export async function fetchGooglePhotoRefs(placeId, limit = 1, options = {}) {
   } catch (e) {
     console.log("PHOTO DETAILS FAIL", e);
     return [];
+  }
+}
+
+export async function resolveGooglePhotoUri(photoName, width = 400) {
+  if (googlePhotoDailyQuotaExceeded) {
+    return { uri: null, error: "daily_quota_exceeded", detail: "Google's daily photo quota has been reached." };
+  }
+
+  if (typeof photoName !== "string" || !photoName.startsWith("places/")) {
+    console.warn("[Google photos] Skipping invalid photo resource name");
+    return { uri: null, error: "invalid_name" };
+  }
+
+  try {
+    const mediaUrl = new URL(`https://places.googleapis.com/v1/${photoName}/media`);
+    mediaUrl.searchParams.set("maxWidthPx", String(width));
+    mediaUrl.searchParams.set("skipHttpRedirect", "true");
+    mediaUrl.searchParams.set("key", GOOGLE_KEY || "");
+
+    const res = await enqueueGooglePhotoRequest(mediaUrl.toString());
+    if (!res.ok) {
+      console.warn("[Google photos] Media request failed:", res.status);
+      const body = typeof res.json === "function" ? await res.json().catch(() => null) : null;
+      const message = body?.error?.message || body?.error?.status;
+      const dailyQuotaExceeded = res.status === 429 && typeof message === "string" && /per day|daily/i.test(message);
+      if (dailyQuotaExceeded) googlePhotoDailyQuotaExceeded = true;
+      return {
+        uri: null,
+        error: dailyQuotaExceeded ? "daily_quota_exceeded" : `http_${res.status}`,
+        detail: typeof message === "string" ? message.slice(0, 120) : null,
+      };
+    }
+
+    const json = await res.json();
+    if (typeof json?.photoUri !== "string") {
+      console.warn("[Google photos] Media response did not contain photoUri");
+      return { uri: null, error: "missing_uri" };
+    }
+    return { uri: json.photoUri, error: null };
+  } catch (error) {
+    console.warn("[Google photos] Media resolution failed:", error?.message || error);
+    return { uri: null, error: "network_error" };
   }
 }

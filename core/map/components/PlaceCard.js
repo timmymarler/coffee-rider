@@ -1,4 +1,4 @@
-import { fetchGooglePhotoRefs } from "@/core/map/utils/fetchGooglePhotoRefs";
+import { fetchGooglePhotoRefs, isGooglePhotoDailyQuotaExceeded, resolveGooglePhotoUri } from "@/core/map/utils/fetchGooglePhotoRefs";
 import { fetchGoogleRating } from "@/core/map/utils/fetchGoogleRating";
 import { getGoogleDetails } from "@/core/map/utils/getGoogleDetails";
 import { formatWeekdayText, getOpeningStatus } from "@/core/map/utils/openingHours";
@@ -57,6 +57,55 @@ const PLACE_CATEGORIES = RIDER_CATEGORIES;
 const screenWidth = Dimensions.get("window").width;
 const MAX_USER_PHOTOS_PER_PLACE = 2;
 const GOOGLE_KEY = Constants.expoConfig?.extra?.googlePlacesApiKey;
+
+function GooglePhotoImage({ photo, style, active, fallbackStyle, fallbackTextStyle, onImagePress }) {
+  const [photoState, setPhotoState] = useState({ uri: null, error: null });
+  const requestedNameRef = useRef(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!active || requestedNameRef.current === photo.name) return;
+    requestedNameRef.current = photo.name;
+    resolveGooglePhotoUri(photo.name).then((result) => {
+      if (mountedRef.current) setPhotoState(result);
+    });
+  }, [photo.name, active]);
+
+  if (!photoState.uri) {
+    const fallbackMessage = photoState.error === "daily_quota_exceeded"
+      ? "Google photos are temporarily unavailable today. Please try again later."
+      : "This Google photo could not be loaded. Please try again later.";
+
+    return (
+      <View style={[style, fallbackStyle]}>
+        {photoState.error ? (
+          <Text style={fallbackTextStyle}>
+            {fallbackMessage}
+          </Text>
+        ) : null}
+      </View>
+    );
+  }
+
+  return (
+    <Pressable style={style} onPress={() => onImagePress?.(photoState.uri)}>
+      <Image
+        source={{ uri: photoState.uri }}
+        style={style}
+        onError={() => {
+          console.warn("[Google photos] Resolved image failed to load");
+          setPhotoState({ uri: null, error: "image_load_failed" });
+        }}
+      />
+    </Pressable>
+  );
+}
 
 /* ------------------------------------------------------------------ */
 /* CONSTANTS                                                          */
@@ -269,6 +318,7 @@ export default function PlaceCard({
   const [commentText, setCommentText] = useState("");
   const [ratingInput, setRatingInput] = useState(0);
   const [photoIndex, setPhotoIndex] = useState(0);
+  const [fullScreenPhoto, setFullScreenPhoto] = useState(null);
   const [localPlace, setLocalPlace] = useState(place);
   // Set initial category: use place.category if present (from search result), else default to 'cafe'
   const [category, setCategory] = useState(() => {
@@ -416,7 +466,7 @@ export default function PlaceCard({
         allowGooglePhotoFetch.allowed &&
         photoIndex >= crPhotoCount - 1
       );
-      const needPhotos = GOOGLE_PLACE_PHOTOS_ENABLED && canFetchGooglePhotosNow && googlePhotos.length === 0;
+      const needPhotos = GOOGLE_PLACE_PHOTOS_ENABLED && !isGooglePhotoDailyQuotaExceeded() && canFetchGooglePhotosNow && googlePhotos.length === 0;
       const needRating = !hasStoredRating;
 
       if (!needPhotos && !needRating) {
@@ -635,6 +685,7 @@ export default function PlaceCard({
     return googlePhotos
       .map(photo => ({
         url: buildGooglePhotoUrl(photo.name),
+        name: photo.name,
         authorAttributions: photo.authorAttributions,
         isGooglePhoto: true,
       }))
@@ -1264,6 +1315,15 @@ export default function PlaceCard({
     }
   };
 
+  const openFullScreenPhoto = (uri, photo = null) => {
+    if (!uri) return;
+    setFullScreenPhoto({
+      uri,
+      isGooglePhoto: photo?.isGooglePhoto === true,
+      authorAttributions: photo?.authorAttributions || [],
+    });
+  };
+
   /* ------------------------------------------------------------------ */
   /* RENDER                                                            */
   /* ------------------------------------------------------------------ */
@@ -1303,16 +1363,26 @@ export default function PlaceCard({
                 )
               )
             }
-            renderItem={({ item }) => {
+            renderItem={({ item, index }) => {
               const uri = typeof item === "string" ? item : item.url;
               const isGooglePhoto = typeof item !== "string" && item.isGooglePhoto === true;
 
               return (
                 <View style={styles.photoItem}>
-                  <Image
-                    source={{ uri }}
-                    style={styles.photo}
-                  />
+                  {isGooglePhoto ? (
+                    <GooglePhotoImage
+                      photo={item}
+                      style={styles.photo}
+                      active={index === photoIndex}
+                      fallbackStyle={styles.googlePhotoFallback}
+                      fallbackTextStyle={styles.googlePhotoFallbackText}
+                      onImagePress={(resolvedUri) => openFullScreenPhoto(resolvedUri, item)}
+                    />
+                  ) : (
+                    <Pressable style={styles.photo} onPress={() => openFullScreenPhoto(uri)} disabled={!uri}>
+                      <Image source={{ uri }} style={styles.photo} />
+                    </Pressable>
+                  )}
                   <View style={styles.photoSourceBadge}>
                     <MaterialCommunityIcons
                       name={isGooglePhoto ? "google" : "coffee"}
@@ -1857,6 +1927,49 @@ export default function PlaceCard({
         </View>
       </ScrollView>
 
+      <Modal
+        visible={Boolean(fullScreenPhoto)}
+        animationType="fade"
+        onRequestClose={() => setFullScreenPhoto(null)}
+      >
+        <View style={styles.fullScreenPhotoViewer}>
+          {fullScreenPhoto?.uri ? (
+            <Image
+              source={{ uri: fullScreenPhoto.uri }}
+              style={styles.fullScreenPhotoImage}
+              resizeMode="contain"
+            />
+          ) : null}
+          <Pressable
+            style={styles.fullScreenPhotoClose}
+            onPress={() => setFullScreenPhoto(null)}
+            accessibilityRole="button"
+            accessibilityLabel="Close full-screen photo"
+          >
+            <Ionicons name="close" size={28} color="#fff" />
+          </Pressable>
+          {fullScreenPhoto?.isGooglePhoto && fullScreenPhoto.authorAttributions.length > 0 && (
+            <Text style={styles.fullScreenPhotoAttribution}>
+              {fullScreenPhoto.authorAttributions.map((author, index) => {
+                const authorUri = typeof author.uri === "string" && author.uri.startsWith("//")
+                  ? `https:${author.uri}`
+                  : author.uri;
+                return (
+                  <Text
+                    key={`${author.displayName}-${index}`}
+                    onPress={typeof authorUri === "string" && /^https:\/\//i.test(authorUri)
+                      ? () => Linking.openURL(authorUri).catch(() => {})
+                      : undefined}
+                  >
+                    {index > 0 ? ", " : ""}{author.displayName}
+                  </Text>
+                );
+              })}
+            </Text>
+          )}
+        </View>
+      </Modal>
+
       {/* Category Selection Modal */}
       <Modal
         visible={categoryModalVisible}
@@ -1971,6 +2084,49 @@ function createStyles(theme, isLandscape) {
       color: "#fff",
       fontSize: 10,
       backgroundColor: "rgba(0,0,0,0.65)",
+    },
+    googlePhotoFallback: {
+      alignItems: "center",
+      justifyContent: "center",
+      paddingHorizontal: 16,
+    },
+    googlePhotoFallbackText: {
+      color: "#fff",
+      fontSize: 12,
+      textAlign: "center",
+    },
+    fullScreenPhotoViewer: {
+      flex: 1,
+      backgroundColor: "#000",
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    fullScreenPhotoImage: {
+      width: "100%",
+      height: "100%",
+    },
+    fullScreenPhotoClose: {
+      position: "absolute",
+      top: 52,
+      right: 20,
+      width: 44,
+      height: 44,
+      borderRadius: 22,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: "rgba(0,0,0,0.55)",
+    },
+    fullScreenPhotoAttribution: {
+      position: "absolute",
+      left: 16,
+      right: 16,
+      bottom: 28,
+      color: "#fff",
+      textAlign: "center",
+      fontSize: 12,
+      backgroundColor: "rgba(0,0,0,0.65)",
+      paddingHorizontal: 10,
+      paddingVertical: 6,
     },
     info: { padding: 12 },
     title: {

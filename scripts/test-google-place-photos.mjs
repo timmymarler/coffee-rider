@@ -7,7 +7,7 @@ assert.ok(effect, 'Google place photo loading effect exists');
 let requests = 0;
 let loadedPhotos;
 const lastGooglePhotoFetchRef = { current: null };
-const runEffect = new Function('useEffect', 'fetchGooglePhotoRefs', 'canUseGooglePlacesAccess', 'lastGooglePhotoFetchRef', 'setGooglePhotos', 'options', `
+const runEffect = new Function('useEffect', 'fetchGooglePhotoRefs', 'canUseGooglePlacesAccess', 'lastGooglePhotoFetchRef', 'setGooglePhotos', 'isGooglePhotoDailyQuotaExceeded', 'options', `
   const googlePlaceId = options.placeId || 'place-1';
   const capabilities = { canViewGooglePhotos: options.canView !== false, maxGooglePhotosPerPlace: 1 };
   const canUseGooglePlacesApi = options.canSearch !== false;
@@ -26,7 +26,7 @@ const runEffect = new Function('useEffect', 'fetchGooglePhotoRefs', 'canUseGoogl
 `);
 const invoke = (fetchPhotos = async () => { requests += 1; return ['fresh-photo']; }, checkAccess = async () => true, options = {}) => {
   let cleanup;
-  runEffect(callback => { cleanup = callback(); }, fetchPhotos, checkAccess, lastGooglePhotoFetchRef, photos => { loadedPhotos = photos; }, options);
+  runEffect(callback => { cleanup = callback(); }, fetchPhotos, checkAccess, lastGooglePhotoFetchRef, photos => { loadedPhotos = photos; }, () => false, options);
   return () => cleanup?.();
 };
 invoke();
@@ -90,24 +90,78 @@ resolveOldPlace(['old-place-photo']);
 await new Promise(resolve => setImmediate(resolve));
 assert.deepEqual(loadedPhotos, ['new-place-photo'], 'An old place cannot overwrite the new place photos');
 assert.doesNotMatch(screen, /updatePayload\["photos\.google"\]/, 'Refresh does not persist expiring Google photo references');
+assert.match(screen, /url: buildGooglePhotoUrl\(photo\.name\),\s*name: photo\.name,/, 'The photo resource name reaches the image resolver');
+assert.match(screen, /if \(!active \|\| requestedNameRef\.current === photo\.name\) return;/, 'Off-screen photos do not issue media requests');
+assert.match(screen, /active=\{index === photoIndex\}/, 'Only the visible carousel photo is activated');
 const utility = fs.readFileSync(new URL('../core/map/utils/fetchGooglePhotoRefs.js', import.meta.url), 'utf8');
-const utilityBody = utility.replace(/^import .*;\n/gm, '').replace('export async function', 'async function');
-const loadUtility = new Function('Constants', 'canUseGooglePlacesAccess', 'fetch', `${utilityBody}\nreturn fetchGooglePhotoRefs;`);
+const utilityBody = utility.replace(/^import .*;\n/gm, '').replace(/export (async )?function/g, '$1function');
+const loadUtility = new Function('Constants', 'canUseGooglePlacesAccess', 'fetch', `${utilityBody}\nreturn { fetchGooglePhotoRefs, resolveGooglePhotoUri, isGooglePhotoDailyQuotaExceeded };`);
 const attribution = { displayName: 'Photographer', uri: '//maps.google.com/example' };
-const loadPhotoRefs = loadUtility({ expoConfig: { extra: {} } }, async () => true, async () => ({
+const googleUtility = loadUtility({ expoConfig: { extra: { googlePlacesApiKey: 'test-key' } } }, async () => true, async () => ({
   ok: true,
   json: async () => ({ photos: [{ name: 'fresh-photo', authorAttributions: [attribution] }] }),
 }));
-assert.deepEqual(await loadPhotoRefs('place-1'), [{ name: 'fresh-photo', authorAttributions: [attribution] }], 'Photo credits are retained with their photo');
+assert.deepEqual(await googleUtility.fetchGooglePhotoRefs('place-1'), [{ name: 'places/place-1/photos/fresh-photo', authorAttributions: [attribution] }], 'Bare photo names are qualified with their place resource path');
+const requestUrls = [];
+const requestTimes = [];
+const resolvePhoto = loadUtility({ expoConfig: { extra: { googlePlacesApiKey: 'test-key' } } }, async () => true, async url => {
+  requestUrls.push(url);
+  requestTimes.push(Date.now());
+  return { ok: true, json: async () => ({ photoUri: 'https://lh3.googleusercontent.com/photo' }) };
+});
+const [firstResolvedPhoto, secondResolvedPhoto] = await Promise.all([
+  resolvePhoto.resolveGooglePhotoUri('places/place-1/photos/photo-1'),
+  resolvePhoto.resolveGooglePhotoUri('places/place-1/photos/photo-2'),
+]);
+assert.deepEqual(firstResolvedPhoto, { uri: 'https://lh3.googleusercontent.com/photo', error: null });
+assert.deepEqual(secondResolvedPhoto, { uri: 'https://lh3.googleusercontent.com/photo', error: null });
+assert.ok(requestTimes[1] - requestTimes[0] >= 950, 'Concurrent media requests are globally paced at about one per second');
+const mediaRequest = new URL(requestUrls[0]);
+assert.equal(mediaRequest.searchParams.get('skipHttpRedirect'), 'true', 'Google media redirects are resolved explicitly');
+assert.equal(mediaRequest.searchParams.get('maxWidthPx'), '400');
+assert.equal(mediaRequest.searchParams.get('key'), 'test-key');
+assert.deepEqual(await resolvePhoto.resolveGooglePhotoUri('Ab43m-legacy-photo-reference'), { uri: null, error: 'invalid_name' }, 'Legacy references are rejected by the New Photos endpoint');
+assert.equal(requestUrls.length, 2, 'Legacy references do not trigger media requests');
 const loadBlockedResponse = loadUtility({ expoConfig: { extra: {} } }, async () => true, async () => ({ ok: false, status: 403 }));
+const loadMissingUri = loadUtility({ expoConfig: { extra: { googlePlacesApiKey: 'test-key' } } }, async () => true, async () => ({
+  ok: true,
+  json: async () => ({ name: 'places/place-1/photos/photo-1' }),
+}));
 const originalWarn = console.warn;
 const warnings = [];
 try {
   console.warn = (...args) => warnings.push(args);
-  assert.deepEqual(await loadBlockedResponse('place-1'), [], 'Failed details requests return no photos');
+  assert.deepEqual(await resolvePhoto.resolveGooglePhotoUri('Ab43m-legacy-photo-reference'), { uri: null, error: 'invalid_name' });
+  assert.deepEqual(await loadBlockedResponse.fetchGooglePhotoRefs('place-1'), [], 'Failed details requests return no photos');
+  assert.deepEqual(await loadBlockedResponse.resolveGooglePhotoUri('places/place-1/photos/photo-1'), { uri: null, error: 'http_403', detail: null }, 'Failed media requests return a status code');
+  assert.deepEqual(await loadMissingUri.resolveGooglePhotoUri('places/place-1/photos/photo-1'), { uri: null, error: 'missing_uri' }, 'Media responses without photoUri are rejected');
 } finally {
   console.warn = originalWarn;
 }
-assert.equal(warnings[0]?.[1], 403, 'Failed details requests report their HTTP status');
+assert.ok(warnings.some(args => args[1] === 403), 'Failed Google requests report their HTTP status');
+assert.ok(warnings.some(args => args[0] === '[Google photos] Media response did not contain photoUri'));
+let rateLimitedRequestCount = 0;
+const loadRateLimitedMedia = loadUtility({ expoConfig: { extra: { googlePlacesApiKey: 'test-key' } } }, async () => true, async () => {
+  rateLimitedRequestCount += 1;
+  return { ok: false, status: 429, json: async () => ({ error: { message: "Quota exceeded for quota metric 'GetPhotoMediaRequest' and limit 'GetPhotoMediaRequest per day'" } }) };
+});
+assert.deepEqual(await loadRateLimitedMedia.resolveGooglePhotoUri('places/place-1/photos/photo-1'), {
+  uri: null,
+  error: 'daily_quota_exceeded',
+  detail: "Quota exceeded for quota metric 'GetPhotoMediaRequest' and limit 'GetPhotoMediaRequest per day'",
+});
+assert.equal(rateLimitedRequestCount, 1, '429 responses are not automatically retried');
+assert.equal(loadRateLimitedMedia.isGooglePhotoDailyQuotaExceeded(), true, 'Daily quota exhaustion is remembered for this app session');
+assert.deepEqual(await loadRateLimitedMedia.resolveGooglePhotoUri('places/place-1/photos/photo-2'), {
+  uri: null,
+  error: 'daily_quota_exceeded',
+  detail: "Google's daily photo quota has been reached.",
+});
+assert.equal(rateLimitedRequestCount, 1, 'Further media calls are suppressed after daily quota exhaustion');
 assert.match(screen, /item\.authorAttributions\.map/, 'Photo credits are rendered with the image');
+assert.match(screen, /visible=\{Boolean\(fullScreenPhoto\)\}/, 'Photo viewer opens in a full-screen modal');
+assert.match(screen, /onImagePress=\{\(resolvedUri\) => openFullScreenPhoto\(resolvedUri, item\)\}/, 'Google photo viewer reuses the already-resolved image URI');
+assert.match(screen, /fullScreenPhoto\.authorAttributions\.map/, 'Google photo attribution remains visible in full screen');
+assert.match(screen, /Google photos are temporarily unavailable today\. Please try again later\./, 'Daily quota errors use a friendly message');
+assert.doesNotMatch(screen, /photoState\.detail/, 'Raw Google quota details are not shown to users');
 console.log('Passed: fresh Google photo names and bounded requests');
