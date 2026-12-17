@@ -8,6 +8,7 @@ import { CRInput } from "@components-ui/CRInput";
 import { CRLabel } from "@components-ui/CRLabel";
 import { CRScreen } from "@components-ui/CRScreen";
 import { AuthContext } from "@context/AuthContext";
+import NavigationDisplayOptions from "@core/components/NavigationDisplayOptions";
 import { RoutingPreferencesContext } from "@context/RoutingPreferencesContext";
 import { SubscriptionContext } from "@context/SubscriptionContext";
 import { useThemeControls } from "@context/ThemeContext";
@@ -19,6 +20,7 @@ import {
     IOS_SUBSCRIPTIONS_TEMP_DISABLED,
 } from "@core/config/launchFlags";
 import { RIDER_SUITABILITY } from "@core/config/suitability/rider";
+import { useNavigationDisplayPreferences } from "@core/map/navigationDisplayPreferences";
 import { cancelSubscription } from "@core/payments/stripeService";
 import { clearDebugLogs, exportDebugLogsAsText, getDebugLogs } from "@core/utils/debugLog";
 import { renewSponsorship } from "@core/utils/sponsorshipUtils";
@@ -68,6 +70,9 @@ export default function ProfileScreen() {
   const [homeLocation, setHomeLocation] = useState(profile?.homeLocation || "");
   const [homeAddress, setHomeAddress] = useState(profile?.homeAddress || "");
   const [unitsPreference, setUnitsPreference] = useState(profile?.unitsPreference || "imperial");
+  const [navigationDisplay, setNavigationDisplay] = useNavigationDisplayPreferences();
+  const [preferencesExpanded, setPreferencesExpanded] = useState(false);
+  const [navigationOptionsExpanded, setNavigationOptionsExpanded] = useState(false);
   const [debugLogs, setDebugLogs] = useState([]);
   const [showDebugPanel, setShowDebugPanel] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -1078,36 +1083,51 @@ export default function ProfileScreen() {
               ))}
             </View>
 
-            <CRLabel style={{ marginTop: theme.spacing.md }}>Units</CRLabel>
-            <TouchableOpacity
-              onPress={() => setUnitsPreference(unitsPreference === "metric" ? "imperial" : "metric")}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 10,
-                marginVertical: theme.spacing.sm,
-                paddingVertical: theme.spacing.md,
-                paddingHorizontal: theme.spacing.md,
-                backgroundColor: theme.colors.primaryDark,
-                borderRadius: theme.radius.md,
-              }}
-            >
-              <MaterialCommunityIcons
-                name={unitsPreference === "metric" ? "radiobox-marked" : "radiobox-blank"}
-                size={20}
-                color={unitsPreference === "metric" ? theme.colors.accentMid : "#635021"}
-              />
-              <View style={{ flex: 1 }}>
-                <Text style={{ color: theme.colors.primaryLight, fontWeight: "600" }}>Use KMS</Text>
-                <Text style={{ fontSize: 12, color: theme.colors.primaryMid, marginTop: 2 }}>
-                  Unchecked uses miles
-                </Text>
-              </View>
-            </TouchableOpacity>
-
             <CRLabel style={{ marginTop: theme.spacing.md }}>Rider Bio</CRLabel>
             <CRInput value={bio} onChangeText={setBio} multiline />
           </>
+        )}
+
+        <TouchableOpacity
+          onPress={() => setPreferencesExpanded(value => !value)}
+          accessibilityRole="button"
+          accessibilityLabel="Preferences"
+          accessibilityState={{ expanded: preferencesExpanded }}
+          style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: theme.spacing.lg, paddingVertical: 10 }}
+        >
+          <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: "700" }}>Preferences</Text>
+          <MaterialCommunityIcons name={preferencesExpanded ? "chevron-up" : "chevron-down"} size={24} color={theme.colors.text} />
+        </TouchableOpacity>
+        {preferencesExpanded && (
+          <View>
+            <CRLabel>Distance units</CRLabel>
+            <View style={{ flexDirection: "row", marginTop: 8, marginBottom: 12, borderWidth: 1, borderColor: theme.colors.primaryMid, borderRadius: 6, overflow: "hidden" }}>
+              {[["imperial", "Imperial"], ["metric", "Metric"]].map(([value, label]) => (
+                <TouchableOpacity
+                  key={value}
+                  onPress={() => setUnitsPreference(value)}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: unitsPreference === value }}
+                  style={{ flex: 1, alignItems: "center", paddingVertical: 10, backgroundColor: unitsPreference === value ? theme.colors.accentMid : theme.colors.primaryDark }}
+                >
+                  <Text style={{ color: unitsPreference === value ? theme.colors.primaryDark : theme.colors.text, fontWeight: "600" }}>{label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <TouchableOpacity
+              onPress={() => setNavigationOptionsExpanded(value => !value)}
+              accessibilityRole="button"
+              accessibilityLabel="Navigation panel"
+              accessibilityState={{ expanded: navigationOptionsExpanded }}
+              style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 10 }}
+            >
+              <Text style={{ color: theme.colors.text, fontWeight: "600" }}>Navigation panel</Text>
+              <MaterialCommunityIcons name={navigationOptionsExpanded ? "chevron-up" : "chevron-down"} size={22} color={theme.colors.text} />
+            </TouchableOpacity>
+            {navigationOptionsExpanded && (
+              <NavigationDisplayOptions preferences={navigationDisplay} onChange={setNavigationDisplay} textColor={theme.colors.text} accentColor={theme.colors.accentMid} />
+            )}
+          </View>
         )}
 
         <View

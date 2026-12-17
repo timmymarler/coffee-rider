@@ -3,6 +3,7 @@ import { RoutingPreferencesContext } from "@context/RoutingPreferencesContext";
 import { TabBarContext } from "@context/TabBarContext";
 import { useTheme } from "@context/ThemeContext";
 import { sendBleDirectionsFrame } from "@core/ble/directionsTransmitter";
+import NavigationDisplayOptions from "@core/components/NavigationDisplayOptions";
 import {
     GOOGLE_PLACES_LIVE_SEARCH_ENABLED,
     GOOGLE_TEXT_SEARCH_DAILY_LIMIT,
@@ -10,6 +11,8 @@ import {
 } from "@core/config/launchFlags";
 import { canUseGooglePlacesAccess } from "@core/google/googlePlacesAccess";
 import MapView, { Marker, Polyline } from "@core/map/nativeMaps";
+import { useNavigationDisplayPreferences } from "@core/map/navigationDisplayPreferences";
+import { getStationaryLocationIssue, isNavigationStationary, updateStationarySample } from "@core/map/navigationStationary";
 import { getSdkRoundaboutPanel } from "@core/map/sdkRoundaboutPanel";
 import TomTomEmbeddedMap from "@core/map/tomtomEmbeddedMap";
 import { getNativeTomTomRoute, hasNativeTomTomRoute, initializeTomTomNavigation, isTomTomTesterBuild, setTomTomVoiceEnabled, simulateTomTomDetour, startTomTomNavigation, stopTomTomNavigation, subscribeTomTomNavigation } from "@core/map/tomtomNavigationSdk";
@@ -1929,6 +1932,13 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
   const sdkWaypointStateRef = useRef(null);
   sdkWaypointStateRef.current = { waypoints, visitedWaypointIndices, markWaypointVisited };
   const [showDirectionsFullscreen, setShowDirectionsFullscreen] = useState(false);
+  const [navigationDisplay, setNavigationDisplay] = useNavigationDisplayPreferences();
+  const [showNavigationOptions, setShowNavigationOptions] = useState(false);
+  const [stationarySample, setStationarySample] = useState(null);
+  const stationarySampleRef = useRef(null);
+  const lastStationaryLocationTimeRef = useRef(0);
+  const stationaryIssueRef = useRef(null);
+  const [stationaryCheckTime, setStationaryCheckTime] = useState(Date.now());
   const [showMiniMapFullscreen, setShowMiniMapFullscreen] = useState(false);
   const [hasArrivedAtDestination, setHasArrivedAtDestination] = useState(false);
   const [showWaypointSummaryLine, setShowWaypointSummaryLine] = useState(false);
@@ -1947,6 +1957,96 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
   
   // Navigation mode is active when Follow Me is enabled OR user is on an active ride
   const isNavigationMode = followUser;
+  const stationaryTrackingEnabledRef = useRef(isNavigationMode);
+  stationaryTrackingEnabledRef.current = isNavigationMode;
+  const recordStationaryLocation = useCallback((location) => {
+    const now = Date.now();
+    const timestamp = location?.timestamp;
+    if (Number.isFinite(timestamp) && timestamp <= now && timestamp < lastStationaryLocationTimeRef.current) return;
+    if (Number.isFinite(timestamp) && timestamp <= now) lastStationaryLocationTimeRef.current = timestamp;
+    const nextSample = AppState.currentState === 'active' && stationaryTrackingEnabledRef.current
+      ? updateStationarySample(stationarySampleRef.current, location, now)
+      : null;
+    if (__DEV__) {
+      const issue = getStationaryLocationIssue(location, now);
+      if (issue !== stationaryIssueRef.current) {
+        console.log(`[Navigation settings] ${issue || 'Valid GPS speed received'}`);
+        stationaryIssueRef.current = issue;
+      }
+    }
+    stationarySampleRef.current = nextSample;
+    setStationarySample(nextSample);
+  }, []);
+  const canEditNavigationOptions = AppState.currentState === 'active' && isNavigationStationary(
+    stationarySample,
+    Math.max(stationaryCheckTime, stationarySample?.last || 0)
+  );
+  useEffect(() => {
+    if (!isNavigationMode) {
+      stationarySampleRef.current = null;
+      lastStationaryLocationTimeRef.current = 0;
+      setStationarySample(null);
+      return;
+    }
+    const timer = setInterval(() => setStationaryCheckTime(Date.now()), 1000);
+    const appStateSubscription = AppState.addEventListener('change', nextState => {
+      if (nextState !== 'active') {
+        stationarySampleRef.current = null;
+        lastStationaryLocationTimeRef.current = 0;
+        setStationarySample(null);
+      }
+    });
+    return () => {
+      clearInterval(timer);
+      appStateSubscription.remove();
+    };
+  }, [isNavigationMode]);
+
+  useEffect(() => {
+    if (!showDirectionsFullscreen) setShowNavigationOptions(false);
+  }, [showDirectionsFullscreen]);
+
+  useEffect(() => {
+    if (!isNavigationMode || !showDirectionsFullscreen) return;
+    let active = true;
+    let requesting = false;
+    if (__DEV__) {
+      stationaryIssueRef.current = 'waiting for GPS';
+      console.log('[Navigation settings] Waiting for GPS');
+    }
+    const requestStationarySample = async () => {
+      if (requesting || AppState.currentState !== 'active') return;
+      requesting = true;
+      try {
+        const location = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+        if (!active || AppState.currentState !== 'active') return;
+        recordStationaryLocation(location);
+      } catch {
+        if (active) {
+          stationarySampleRef.current = null;
+          setStationarySample(null);
+          if (__DEV__ && stationaryIssueRef.current !== 'location request failed') {
+            stationaryIssueRef.current = 'location request failed';
+            console.log('[Navigation settings] Location request failed');
+          }
+        }
+      } finally {
+        requesting = false;
+      }
+    };
+    requestStationarySample();
+    const timer = setInterval(requestStationarySample, 2000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [isNavigationMode, showDirectionsFullscreen, recordStationaryLocation]);
+
+  const updateNavigationDisplay = (key, value) => {
+    if (AppState.currentState === 'active' && isNavigationStationary(stationarySampleRef.current, Date.now())) {
+      setNavigationDisplay(key, value);
+    }
+  };
   const sdkNavigationEnabled = useTomTomMap && isNavigationMode &&
     userTravelMode !== "bike" && userTravelMode !== "pedestrian" &&
     Boolean(nativeRouteId) &&
@@ -5651,10 +5751,13 @@ function getStepCompletionThresholds(step = null) {
         {
           accuracy: Location.Accuracy.Balanced,
           timeInterval: 1000,
-          distanceInterval: 5,
+          distanceInterval: 0,
         },
         (location) => {
           try {
+            if (stationaryTrackingEnabledRef.current) {
+              recordStationaryLocation(location);
+            }
             if (!location?.coords) {
               console.warn('[MAP] Skipping location update with missing coords');
               return;
@@ -8481,6 +8584,7 @@ function getStepCompletionThresholds(step = null) {
           supportedOrientations={["portrait", "portrait-upside-down", "landscape", "landscape-left", "landscape-right"]}
           onRequestClose={closeDirectionsFullscreen}
         >
+          <View style={styles.fullscreenDirectionsContainer}>
           <Pressable style={styles.fullscreenDirectionsContainer} onPress={closeDirectionsFullscreen}>
             <ScrollView
               contentContainerStyle={[
@@ -8494,8 +8598,8 @@ function getStepCompletionThresholds(step = null) {
               showsVerticalScrollIndicator={false}
               alwaysBounceVertical={false}
             >
-              <View style={[styles.fullscreenDirectionsTopRow, isLandscape && styles.fullscreenDirectionsTopRowLandscape]}>
-                <View style={styles.fullscreenDirectionsIconStack}>
+              <View style={[styles.fullscreenDirectionsTopRow, isLandscape && styles.fullscreenDirectionsTopRowLandscape, !navigationDisplay.maneuver && styles.fullscreenDirectionsTopRowCompact]}>
+                {navigationDisplay.maneuver && <View style={styles.fullscreenDirectionsIconStack}>
                   <NavigationManeuverIcon
                     maneuver={nextManeuver}
                     iconName={displayMeta.icon}
@@ -8515,9 +8619,9 @@ function getStepCompletionThresholds(step = null) {
                       />
                     </View>
                   ) : null}
-                </View>
+                </View>}
 
-                <View style={styles.fullscreenDirectionsActionColumn}>
+                <View style={[styles.fullscreenDirectionsActionColumn, !navigationDisplay.maneuver && styles.fullscreenDirectionsActionColumnCompact]}>
                   {hasUnvisitedWaypoint ? (
                     <TouchableOpacity
                       onPress={handleSkipNextWaypoint}
@@ -8546,30 +8650,30 @@ function getStepCompletionThresholds(step = null) {
                   </TouchableOpacity>
                 </View>
               </View>
-              {shouldShowDistance ? (
+              {navigationDisplay.maneuver && shouldShowDistance ? (
                 <Text style={[styles.fullscreenDirectionsDistance, isLandscape && styles.fullscreenDirectionsDistanceLandscape]}>{distText}</Text>
               ) : null}
-              <Text style={[styles.fullscreenDirectionsLabel, isLandscape && styles.fullscreenDirectionsLabelLandscape]}>{label}</Text>
-              {!suppressInstruction &&
+              {navigationDisplay.instruction && <Text style={[styles.fullscreenDirectionsLabel, isLandscape && styles.fullscreenDirectionsLabelLandscape]}>{label}</Text>}
+              {navigationDisplay.instruction && !suppressInstruction &&
                 instructionForDisplay &&
                 instructionForDisplay !== label && (
                   <Text style={[styles.fullscreenDirectionsInstruction, isLandscape && styles.fullscreenDirectionsInstructionLandscape]}>{instructionForDisplay}</Text>
               )}
-              <View style={styles.junctionStatsRow}>
+              {navigationDisplay.speed && <View style={styles.junctionStatsRow}>
                 <View style={[styles.currentSpeedBadge, styles.currentSpeedBadgeFullscreen, isSpeeding && styles.currentSpeedBadgeWarningFullscreen]}>
-                  <Text style={[styles.currentSpeedBadgeValue, styles.currentSpeedBadgeValueFullscreen]}>{Number.isFinite(currentSpeedMph) ? Math.round(currentSpeedMph) : '--'}</Text>
+                  <Text style={[styles.currentSpeedBadgeValue, styles.currentSpeedBadgeValueFullscreen]} numberOfLines={1} adjustsFontSizeToFit>{Number.isFinite(currentSpeedMph) ? Math.round(currentSpeedMph) : '--'}</Text>
                 </View>
                 <Pressable
                   onLongPress={() => setShowSpeedLimitDebug((prev) => !prev)}
                   delayLongPress={350}
-                  style={styles.speedLimitBadge}
+                  style={[styles.speedLimitBadge, styles.speedLimitBadgeFullscreen]}
                   accessibilityRole="button"
                   accessibilityLabel="Toggle speed limit debug"
                 >
-                  <Text style={styles.speedLimitBadgeValue}>{currentSpeedLimitMph != null ? currentSpeedLimitMph : '—'}</Text>
+                  <Text style={[styles.speedLimitBadgeValue, styles.speedLimitBadgeValueFullscreen]} numberOfLines={1} adjustsFontSizeToFit>{currentSpeedLimitMph != null ? currentSpeedLimitMph : '—'}</Text>
                 </Pressable>
-              </View>
-              {remainingPrimary && (
+              </View>}
+              {navigationDisplay.trip && remainingPrimary && (
                 <View style={[styles.fullscreenDirectionsRemainingRow, isLandscape && styles.fullscreenDirectionsRemainingRowLandscape]}>
                   {remainingPrimaryIcon ? (
                     <MaterialCommunityIcons
@@ -8582,12 +8686,45 @@ function getStepCompletionThresholds(step = null) {
                   <Text style={[styles.fullscreenDirectionsRemaining, isLandscape && styles.fullscreenDirectionsRemainingLandscape]}>{remainingPrimary}</Text>
                 </View>
               )}
-              {remainingSecondary ? (
+              {navigationDisplay.trip && remainingSecondary ? (
                 <Text style={[styles.fullscreenDirectionsRemainingSub, isLandscape && styles.fullscreenDirectionsRemainingSubLandscape]}>{remainingSecondary}</Text>
               ) : null}
               <Text style={[styles.fullscreenDirectionsHint, isLandscape && styles.fullscreenDirectionsHintLandscape]}>Tap anywhere to exit fullscreen</Text>
             </ScrollView>
           </Pressable>
+          <View style={[styles.navigationOptionsOverlay, { top: insets.top + 8 }]}>
+            <TouchableOpacity
+              style={[styles.navigationOptionsButton, !canEditNavigationOptions && styles.navigationOptionsButtonDisabled]}
+              onPress={() => {
+                if (showNavigationOptions) {
+                  setShowNavigationOptions(false);
+                } else if (AppState.currentState === 'active' && isNavigationStationary(stationarySampleRef.current, Date.now())) {
+                  setShowNavigationOptions(true);
+                }
+              }}
+              disabled={!canEditNavigationOptions && !showNavigationOptions}
+              accessibilityRole="button"
+              accessibilityLabel={showNavigationOptions ? "Close navigation settings" : "Navigation settings"}
+              accessibilityHint={canEditNavigationOptions ? "" : "Available when stationary"}
+              accessibilityState={{ disabled: !canEditNavigationOptions && !showNavigationOptions, expanded: showNavigationOptions }}
+            >
+              <MaterialCommunityIcons name={showNavigationOptions ? "close" : "cog-outline"} size={26} color="#fff" />
+            </TouchableOpacity>
+            {showNavigationOptions && (
+              <ScrollView style={[styles.navigationOptionsPanel, { maxHeight: Math.max(80, dimensions.height - insets.top - insets.bottom - 80) }]}>
+                <Text style={styles.navigationOptionsTitle}>Navigation panel</Text>
+                {!canEditNavigationOptions && <Text style={styles.navigationOptionsNotice}>Stop to change these settings.</Text>}
+                <NavigationDisplayOptions
+                  preferences={navigationDisplay}
+                  onChange={updateNavigationDisplay}
+                  disabled={!canEditNavigationOptions}
+                  textColor="#fff"
+                  accentColor="#d4aa32"
+                />
+              </ScrollView>
+            )}
+          </View>
+          </View>
         </Modal>
       </>
     );
@@ -10409,6 +10546,9 @@ const styles = StyleSheet.create({
     backgroundColor: "#7f1d1d",
   },
   currentSpeedBadgeFullscreen: {
+    width: 96,
+    height: 96,
+    borderRadius: 48,
     backgroundColor: "#ffffff",
     borderColor: "#111111",
   },
@@ -10425,6 +10565,8 @@ const styles = StyleSheet.create({
   },
   currentSpeedBadgeValueFullscreen: {
     color: "#111111",
+    fontSize: 38,
+    lineHeight: 42,
   },
   currentSpeedBadgeUnit: {
     fontSize: 11,
@@ -10453,11 +10595,19 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     borderWidth: 3,
   },
+  speedLimitBadgeFullscreen: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+  },
   speedLimitBadgeValue: {
     fontSize: 17,
     fontWeight: "900",
     color: "#111111",
     textAlign: "center",
+  },
+  speedLimitBadgeValueFullscreen: {
+    fontSize: 28,
   },
   junctionLabel: {
     fontSize: 18,
@@ -10603,6 +10753,44 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#000000",
   },
+  navigationOptionsOverlay: {
+    position: "absolute",
+    right: 16,
+    alignItems: "flex-end",
+    maxWidth: "90%",
+  },
+  navigationOptionsButton: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#242424",
+    borderWidth: 1,
+    borderColor: "#777",
+  },
+  navigationOptionsButtonDisabled: {
+    opacity: 0.45,
+  },
+  navigationOptionsPanel: {
+    width: 290,
+    maxWidth: "100%",
+    marginTop: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    backgroundColor: "#242424",
+    borderRadius: 8,
+  },
+  navigationOptionsTitle: {
+    color: "#fff",
+    fontSize: 16,
+    fontWeight: "700",
+  },
+  navigationOptionsNotice: {
+    color: "#ffd85c",
+    marginTop: 6,
+    fontSize: 12,
+  },
   fullscreenDirectionsContent: {
     flexGrow: 1,
     minHeight: "100%",
@@ -10622,6 +10810,9 @@ const styles = StyleSheet.create({
   },
   fullscreenDirectionsTopRowLandscape: {
     gap: 16,
+  },
+  fullscreenDirectionsTopRowCompact: {
+    justifyContent: "flex-end",
   },
   fullscreenDirectionsIconStack: {
     alignItems: "center",
@@ -10648,6 +10839,10 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 12,
     marginTop: 16,
+  },
+  fullscreenDirectionsActionColumnCompact: {
+    flexDirection: "row",
+    marginTop: 0,
   },
   fullscreenDirectionsActionButton: {
     width: 72,
