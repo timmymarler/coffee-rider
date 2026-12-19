@@ -48,7 +48,12 @@ export default function RoundTripOptions({ visible, unit, startTitle, loading, o
               <Text style={styles.cancelText}>Cancel</Text>
             </Pressable>
             <Pressable accessibilityRole="button" disabled={loading} onPress={() => onCreate({ distance, direction, windingness, hilliness })} style={styles.create}>
-              {loading ? <ActivityIndicator color={theme.colors.primaryDark} /> : <Text style={styles.createText}>Create routes</Text>}
+              {loading ? (
+                <View style={styles.loading} accessibilityRole="progressbar" accessibilityLabel="Generating route">
+                  <ActivityIndicator color={theme.colors.primaryDark} />
+                  <Text style={styles.createText} numberOfLines={1} adjustsFontSizeToFit>Generating route...</Text>
+                </View>
+              ) : <Text style={styles.createText}>Create routes</Text>}
             </Pressable>
           </View>
         </View>
@@ -72,6 +77,7 @@ const styles = StyleSheet.create({
   actions: { flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: 10, marginTop: 20 },
   cancel: { paddingHorizontal: 14, paddingVertical: 12 },
   cancelText: { color: theme.colors.text },
-  create: { minWidth: 130, minHeight: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: 16, borderRadius: 6, backgroundColor: theme.colors.accentMid },
+  create: { minWidth: 130, minHeight: 44, flexShrink: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 16, borderRadius: 6, backgroundColor: theme.colors.accentMid },
+  loading: { flexDirection: "row", alignItems: "center", gap: 8, maxWidth: "100%" },
   createText: { color: theme.colors.primaryDark, fontWeight: "700" },
 });

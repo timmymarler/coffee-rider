@@ -683,6 +683,7 @@ export default function PlaceCard({
     if (isInBlockedGoogleRegion(safePlace?.latitude, safePlace?.longitude)) return [];
     if (!Array.isArray(googlePhotos)) return [];
     return googlePhotos
+      .slice(0, capabilities.maxGooglePhotosPerPlace || 0)
       .map(photo => ({
         url: buildGooglePhotoUrl(photo.name),
         name: photo.name,
@@ -690,7 +691,7 @@ export default function PlaceCard({
         isGooglePhoto: true,
       }))
       .filter(photo => photo.url);
-  }, [googlePhotos, safePlace?.latitude, safePlace?.longitude, canUseGooglePlacesApi, capabilities.canViewGooglePhotos]);
+  }, [googlePhotos, safePlace?.latitude, safePlace?.longitude, canUseGooglePlacesApi, capabilities.canViewGooglePhotos, capabilities.maxGooglePhotosPerPlace]);
 
   const photos = useMemo(() => {
     const crPhotos = Array.isArray(safePlace.photos?.cr)

@@ -73,6 +73,52 @@ assert.ok(inviteAcceptance, 'Invite acceptance sequence exists');
 assert.ok(inviteAcceptance[0].indexOf('setPendingSavedRouteId(invite.routeId)') < inviteAcceptance[0].indexOf('await createActiveRide('));
 assert.ok(inviteAcceptance[0].indexOf('setEnableFollowMeAfterLoad(true)') < inviteAcceptance[0].indexOf('await createActiveRide('));
 const screen = fs.readFileSync(new URL('../core/screens/MapScreenRN-TomTom.js', import.meta.url), 'utf8');
+const planningFetch = screen.match(/    const planningToken = !skipFitToView[\s\S]*?\n    \}\n\n    if \(!result\)/);
+assert.ok(planningFetch, 'Route planning indicator follows the route fetch');
+const makePlanningFetch = new Function('options', `
+	const { activePlanningRequestRef, setIsGeneratingRoute, fetchRoute, setPostbox, skipFitToView = false, followUser = false } = options;
+	const startCoord = {}, finalDestination = {}, normalizedIntermediates = [], travelMode = 'motorcycle';
+	const routeType = 'curvy', routeTypeMap = {}, useCache = false, isNavigationMode = false;
+	const customHilliness = 'normal', customWindingness = 'normal', avoidMotorwaysOverride = false;
+	const avoidOptionsOverride = {}, intermediates = [], isRoundTripWaypoint = () => false, vehicleHeading = null;
+	const Platform = { OS: 'ios' }, ToastAndroid = {};
+	return async () => {
+		let result;
+		${planningFetch[0].replace(/\n\n    if \(!result\)$/, '')}
+		return result;
+	};
+`);
+const planningState = { activePlanningRequestRef: { current: null }, visible: false, setPostbox: () => {} };
+planningState.setIsGeneratingRoute = visible => { planningState.visible = visible; };
+let finishFirstRoute, finishSecondRoute;
+const firstPlanning = makePlanningFetch({ ...planningState, fetchRoute: () => new Promise(resolve => { finishFirstRoute = resolve; }) })();
+assert.equal(planningState.visible, true, 'Planning shows the indicator while the route request is pending');
+const secondPlanning = makePlanningFetch({ ...planningState, fetchRoute: () => new Promise(resolve => { finishSecondRoute = resolve; }) })();
+finishFirstRoute({});
+await firstPlanning;
+assert.equal(planningState.visible, true, 'An older request cannot hide a newer request indicator');
+finishSecondRoute({});
+await secondPlanning;
+assert.equal(planningState.visible, false, 'The indicator hides when the latest request completes');
+let routeError;
+const originalWarn = console.warn;
+try {
+	console.warn = () => {};
+	await makePlanningFetch({ ...planningState, fetchRoute: async () => { throw new Error('offline'); }, setPostbox: error => { routeError = error; } })();
+} finally {
+	console.warn = originalWarn;
+}
+assert.equal(planningState.visible, false, 'A failed route request clears the indicator');
+assert.equal(routeError.title, 'Routing error');
+let finishBackgroundRoute;
+const backgroundPlanning = makePlanningFetch({ ...planningState, skipFitToView: true, fetchRoute: () => new Promise(resolve => { finishBackgroundRoute = resolve; }) })();
+assert.equal(planningState.visible, false, 'Background navigation reroutes do not show the planning indicator');
+finishBackgroundRoute({});
+await backgroundPlanning;
+const clearRouteSource = screen.match(/function clearRoute\(\) \{[\s\S]*?routeRequestId\.current \+= 1;[^\n]*\n[\s\S]*?setIsGeneratingRoute\(false\);/);
+assert.ok(clearRouteSource, 'Clearing a route dismisses planning feedback');
+const roundTripOptions = fs.readFileSync(new URL('../core/components/routing/RoundTripOptions.js', import.meta.url), 'utf8');
+assert.match(roundTripOptions, /loading \? \([\s\S]*?Generating route\.\.\./, 'Round-trip planning includes a loading message');
 const inviteHandlerSource = screen.match(/async function handleSendRideInvitation\(\) \{[\s\S]*?\n  \}\n\nfunction getStepIndexForProgress/);
 assert.ok(inviteHandlerSource, 'Ride invitation handler exists');
 const makeInviteHandler = new Function('Alert', 'getInviteStart', 'isSavedRouteStart', 'distanceBetweenMeters', 'mapRoute', 'setShowRideInviteModal', `

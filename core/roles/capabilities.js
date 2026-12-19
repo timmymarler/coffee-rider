@@ -51,7 +51,7 @@ export function getCapabilities(role = CAPABILITY_LEVELS.GUEST) {
         // Google photos
         googlePhotoAccess: "full",
         canViewGooglePhotos: true,
-        maxGooglePhotosPerPlace: 5,
+        maxGooglePhotosPerPlace: 10,
 
         // Calendar & Events
         canCreateEvents: true,
@@ -97,7 +97,7 @@ export function getCapabilities(role = CAPABILITY_LEVELS.GUEST) {
 
         googlePhotoAccess: "full",
         canViewGooglePhotos: true,
-        maxGooglePhotosPerPlace: 1,
+        maxGooglePhotosPerPlace: 3,
 
         // Calendar & Events
         canCreateEvents: true,

@@ -2,6 +2,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
 const screen = fs.readFileSync(new URL('../core/map/components/PlaceCard.js', import.meta.url), 'utf8');
+const capabilitiesSource = fs.readFileSync(new URL('../core/roles/capabilities.js', import.meta.url), 'utf8')
+  .replace(/export (const|function)/g, '$1');
+const getCapabilities = new Function(`${capabilitiesSource}\nreturn getCapabilities;`)();
+assert.equal(getCapabilities('pro').maxGooglePhotosPerPlace, 3, 'Pro users can view up to three Google photos');
+assert.equal(getCapabilities('admin').maxGooglePhotosPerPlace, 10, 'Admins can view up to ten Google photos');
+for (const role of ['guest', 'user', 'place-owner']) {
+  assert.equal(getCapabilities(role).canViewGooglePhotos, false, `${role} photo access remains restricted`);
+}
+assert.match(screen, /googlePhotos\s*\.slice\(0, capabilities\.maxGooglePhotosPerPlace \|\| 0\)/, 'The carousel reapplies the current role limit');
 const effect = screen.match(/useEffect\(\(\) => \{\n    if \(!googlePlaceId\) return;[\s\S]*?\n  \}, \[safePlace\?\.id, googlePlaceId,[\s\S]*?\]\);/);
 assert.ok(effect, 'Google place photo loading effect exists');
 let requests = 0;
@@ -102,6 +111,12 @@ const googleUtility = loadUtility({ expoConfig: { extra: { googlePlacesApiKey: '
   json: async () => ({ photos: [{ name: 'fresh-photo', authorAttributions: [attribution] }] }),
 }));
 assert.deepEqual(await googleUtility.fetchGooglePhotoRefs('place-1'), [{ name: 'places/place-1/photos/fresh-photo', authorAttributions: [attribution] }], 'Bare photo names are qualified with their place resource path');
+const multiplePhotos = loadUtility({ expoConfig: { extra: {} } }, async () => true, async () => ({
+  ok: true,
+  json: async () => ({ photos: Array.from({ length: 12 }, (_, index) => ({ name: `places/place-1/photos/photo-${index}` })) }),
+}));
+assert.equal((await multiplePhotos.fetchGooglePhotoRefs('place-1', getCapabilities('pro').maxGooglePhotosPerPlace)).length, 3, 'Pro photo requests respect the three-photo limit');
+assert.equal((await multiplePhotos.fetchGooglePhotoRefs('place-1', getCapabilities('admin').maxGooglePhotosPerPlace)).length, 10, 'Admin photo requests respect the ten-photo limit');
 const requestUrls = [];
 const requestTimes = [];
 const resolvePhoto = loadUtility({ expoConfig: { extra: { googlePlacesApiKey: 'test-key' } } }, async () => true, async url => {
@@ -158,6 +173,56 @@ assert.deepEqual(await loadRateLimitedMedia.resolveGooglePhotoUri('places/place-
   detail: "Google's daily photo quota has been reached.",
 });
 assert.equal(rateLimitedRequestCount, 1, 'Further media calls are suppressed after daily quota exhaustion');
+let queuedRequestCount = 0;
+const queuedQuota = loadUtility({ expoConfig: { extra: {} } }, async () => true, async () => {
+  queuedRequestCount += 1;
+  return {
+    ok: false,
+    status: 429,
+    json: async () => ({ error: { message: 'GetPhotoMediaRequest per day quota exceeded' } }),
+  };
+});
+const queuedResults = await Promise.all([
+  queuedQuota.resolveGooglePhotoUri('places/place-1/photos/photo-1'),
+  queuedQuota.resolveGooglePhotoUri('places/place-1/photos/photo-2'),
+]);
+assert.equal(queuedRequestCount, 1, 'Already queued media calls stop after the daily quota response');
+assert.ok(queuedResults.every(result => result.error === 'daily_quota_exceeded'));
+const realDateNow = Date.now;
+try {
+  for (const [blockedAt, beforeReset, afterReset] of [
+    ['2026-12-18T07:55:00Z', '2026-12-18T07:59:59Z', '2026-12-18T08:00:00Z'],
+    ['2026-07-18T06:55:00Z', '2026-07-18T06:59:59Z', '2026-07-18T07:00:00Z'],
+  ]) {
+    Date.now = () => Date.parse(blockedAt);
+    const dailyQuota = loadUtility({ expoConfig: { extra: {} } }, async () => true, async () => ({
+      ok: false,
+      status: 429,
+      json: async () => ({ error: { message: 'GetPhotoMediaRequest per day quota exceeded' } }),
+    }));
+    await dailyQuota.resolveGooglePhotoUri('places/place-1/photos/photo-1');
+    Date.now = () => Date.parse(beforeReset);
+    assert.equal(dailyQuota.isGooglePhotoDailyQuotaExceeded(), true, 'Daily quota remains blocked before Pacific midnight');
+    Date.now = () => Date.parse(afterReset);
+    assert.equal(dailyQuota.isGooglePhotoDailyQuotaExceeded(), false, 'Daily quota resets at Pacific midnight');
+  }
+  const blockedAt = Date.parse('2026-12-18T12:00:00Z');
+  Date.now = () => blockedAt;
+  const loadWithoutTimezone = new Function('Constants', 'canUseGooglePlacesAccess', 'fetch', 'Intl', `${utilityBody}\nreturn { resolveGooglePhotoUri, isGooglePhotoDailyQuotaExceeded };`);
+  const fallbackQuota = loadWithoutTimezone(
+    { expoConfig: { extra: {} } },
+    async () => true,
+    async () => ({ ok: false, status: 429, json: async () => ({ error: { message: 'GetPhotoMediaRequest per day quota exceeded' } }) }),
+    { DateTimeFormat: () => { throw new Error('Timezone unavailable'); } },
+  );
+  await fallbackQuota.resolveGooglePhotoUri('places/place-1/photos/photo-1');
+  Date.now = () => blockedAt + 24 * 60 * 60 * 1000 - 1;
+  assert.equal(fallbackQuota.isGooglePhotoDailyQuotaExceeded(), true, 'Timezone fallback keeps the guard active for 24 hours');
+  Date.now = () => blockedAt + 24 * 60 * 60 * 1000;
+  assert.equal(fallbackQuota.isGooglePhotoDailyQuotaExceeded(), false, 'Timezone fallback eventually clears the guard');
+} finally {
+  Date.now = realDateNow;
+}
 assert.match(screen, /item\.authorAttributions\.map/, 'Photo credits are rendered with the image');
 assert.match(screen, /visible=\{Boolean\(fullScreenPhoto\)\}/, 'Photo viewer opens in a full-screen modal');
 assert.match(screen, /onImagePress=\{\(resolvedUri\) => openFullScreenPhoto\(resolvedUri, item\)\}/, 'Google photo viewer reuses the already-resolved image URI');

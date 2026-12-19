@@ -4,14 +4,39 @@ const GOOGLE_KEY = Constants.expoConfig?.extra?.googlePlacesApiKey;
 const GOOGLE_PHOTO_REQUEST_INTERVAL_MS = 1000;
 let lastGooglePhotoRequestAt = 0;
 let googlePhotoRequestQueue = Promise.resolve();
-let googlePhotoDailyQuotaExceeded = false;
+let googlePhotoQuotaBlockedAt = null;
+let googlePhotoQuotaBlockedDay = null;
+
+function getPacificQuotaDay(timestamp) {
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(timestamp));
+  } catch {
+    return null;
+  }
+}
 
 export function isGooglePhotoDailyQuotaExceeded() {
-  return googlePhotoDailyQuotaExceeded;
+  if (googlePhotoQuotaBlockedAt === null) return false;
+
+  const now = Date.now();
+  const currentDay = getPacificQuotaDay(now);
+  if ((googlePhotoQuotaBlockedDay && currentDay && currentDay !== googlePhotoQuotaBlockedDay) ||
+      ((!googlePhotoQuotaBlockedDay || !currentDay) && now - googlePhotoQuotaBlockedAt >= 24 * 60 * 60 * 1000)) {
+    googlePhotoQuotaBlockedAt = null;
+    googlePhotoQuotaBlockedDay = null;
+    return false;
+  }
+  return true;
 }
 
 function enqueueGooglePhotoRequest(url) {
   const request = googlePhotoRequestQueue.then(async () => {
+    if (isGooglePhotoDailyQuotaExceeded()) return null;
     const waitMs = Math.max(
       0,
       GOOGLE_PHOTO_REQUEST_INTERVAL_MS - (Date.now() - lastGooglePhotoRequestAt)
@@ -19,6 +44,7 @@ function enqueueGooglePhotoRequest(url) {
     if (waitMs > 0) {
       await new Promise(resolve => setTimeout(resolve, waitMs));
     }
+    if (isGooglePhotoDailyQuotaExceeded()) return null;
     lastGooglePhotoRequestAt = Date.now();
     return fetch(url);
   });
@@ -28,7 +54,7 @@ function enqueueGooglePhotoRequest(url) {
 
 export async function fetchGooglePhotoRefs(placeId, limit = 1, options = {}) {
   try {
-    if (googlePhotoDailyQuotaExceeded) return [];
+    if (isGooglePhotoDailyQuotaExceeded()) return [];
 
     const allowed = await canUseGooglePlacesAccess({
       latitude: options?.latitude,
@@ -76,7 +102,7 @@ export async function fetchGooglePhotoRefs(placeId, limit = 1, options = {}) {
 }
 
 export async function resolveGooglePhotoUri(photoName, width = 400) {
-  if (googlePhotoDailyQuotaExceeded) {
+  if (isGooglePhotoDailyQuotaExceeded()) {
     return { uri: null, error: "daily_quota_exceeded", detail: "Google's daily photo quota has been reached." };
   }
 
@@ -92,12 +118,18 @@ export async function resolveGooglePhotoUri(photoName, width = 400) {
     mediaUrl.searchParams.set("key", GOOGLE_KEY || "");
 
     const res = await enqueueGooglePhotoRequest(mediaUrl.toString());
+    if (!res) {
+      return { uri: null, error: "daily_quota_exceeded", detail: "Google's daily photo quota has been reached." };
+    }
     if (!res.ok) {
       console.warn("[Google photos] Media request failed:", res.status);
       const body = typeof res.json === "function" ? await res.json().catch(() => null) : null;
       const message = body?.error?.message || body?.error?.status;
       const dailyQuotaExceeded = res.status === 429 && typeof message === "string" && /per day|daily/i.test(message);
-      if (dailyQuotaExceeded) googlePhotoDailyQuotaExceeded = true;
+      if (dailyQuotaExceeded) {
+        googlePhotoQuotaBlockedAt = Date.now();
+        googlePhotoQuotaBlockedDay = getPacificQuotaDay(googlePhotoQuotaBlockedAt);
+      }
       return {
         uri: null,
         error: dailyQuotaExceeded ? "daily_quota_exceeded" : `http_${res.status}`,

@@ -22,7 +22,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import Constants from "expo-constants";
 import { arrayUnion, collection, doc, getDoc, getDocs, onSnapshot, updateDoc } from "firebase/firestore";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, AppState, Dimensions, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid, TouchableOpacity, useColorScheme, useWindowDimensions, View } from "react-native";
+import { ActivityIndicator, Alert, AppState, Dimensions, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid, TouchableOpacity, useColorScheme, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Circle, Path, Polygon, Svg, Text as SvgText } from "react-native-svg";
 
@@ -1884,6 +1884,8 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
   const [isHomeDestination, setIsHomeDestination] = useState(false);
   const [routeClearedByUser, setRouteClearedByUser] = useState(false);
   const routeRequestId = useRef(0);
+  const activePlanningRequestRef = useRef(null);
+  const [isGeneratingRoute, setIsGeneratingRoute] = useState(false);
   const [routeVersion, setRouteVersion] = useState(0);
   const [hidePolylines, setHidePolylines] = useState(false); // Force polylines transparent during clearing
   
@@ -6069,6 +6071,8 @@ function getStepCompletionThresholds(step = null) {
     }
     
     routeRequestId.current += 1;   // invalidate in-flight requests
+    activePlanningRequestRef.current = null;
+    setIsGeneratingRoute(false);
     
     try {
       // Hide polylines temporarily for visual clearness (extra failsafe for Android)
@@ -7087,6 +7091,11 @@ function getStepCompletionThresholds(step = null) {
     
     // Use unified routing engine
     let result;
+    const planningToken = !skipFitToView && !followUser ? Symbol('route-planning') : null;
+    if (planningToken) {
+      activePlanningRequestRef.current = planningToken;
+      setIsGeneratingRoute(true);
+    }
     try {
       result = await fetchRoute({
         origin: startCoord,
@@ -7124,6 +7133,11 @@ function getStepCompletionThresholds(step = null) {
         ToastAndroid.show(routeErrorMessage, ToastAndroid.LONG);
       }
       return false;
+    } finally {
+      if (planningToken && activePlanningRequestRef.current === planningToken) {
+        activePlanningRequestRef.current = null;
+        setIsGeneratingRoute(false);
+      }
     }
 
     if (!result) {
@@ -9458,6 +9472,13 @@ function getStepCompletionThresholds(step = null) {
         </>
       )}
 
+      {isGeneratingRoute && (
+        <View style={[styles.routeGeneratingIndicator, { top: insets.top + 76 }]} pointerEvents="none" accessibilityRole="progressbar" accessibilityLabel="Generating route">
+          <ActivityIndicator size="small" color="#ffd85c" />
+          <Text style={styles.routeGeneratingText}>Generating route...</Text>
+        </View>
+      )}
+
       {postbox && (
         <View style={[
           styles.postbox,
@@ -10337,6 +10358,25 @@ const styles = StyleSheet.create({
   noticeText: {
     fontSize: 13,
     color: "#e5e7eb",
+  },
+  routeGeneratingIndicator: {
+    position: "absolute",
+    alignSelf: "center",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    maxWidth: "90%",
+    backgroundColor: "#122a35",
+    borderRadius: 6,
+    elevation: 8,
+    zIndex: 3001,
+  },
+  routeGeneratingText: {
+    color: "#fff",
+    fontSize: 14,
+    fontWeight: "600",
   },
   postbox: {
     position: "absolute",
