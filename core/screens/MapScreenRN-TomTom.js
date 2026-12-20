@@ -307,7 +307,7 @@ import { applyFilters } from "../map/filters/applyFilters";
 import MapRouteTypeSelector from "@core/components/routing/MapRouteTypeSelector";
 import RoundTripOptions from "@core/components/routing/RoundTripOptions";
 import { getRoundTripRouteState, getStartWaypointArrivalDistance, isRoundTripStart, isRoundTripWaypoint, planRoundTrips, restoreRoundTripRoute } from "@core/map/roundTrip";
-import { canFollowSelectedRoute, combineSharedRouteApproach, getInviteStart, isSavedRouteStart, isSharedRideReady, needsRouteStartApproach, omitReachedRouteStart, withSavedRouteStart } from "@core/map/routeStart";
+import { canFollowSelectedRoute, combineSharedRouteApproach, getInviteStart, isSavedRouteStart, isSharedRideReady, needsRouteStartApproach, omitReachedRouteStart, withManualNavigationStart, withSavedRouteStart } from "@core/map/routeStart";
 import { decode } from "@mapbox/polyline";
 import { SearchBar } from "../map/components/SearchBar";
 
@@ -1842,6 +1842,7 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
   const isAnimatingRef = useRef(false); // Track if we're doing a programmatic animation
   const followMeInactivityRef = useRef(null); // Timeout for 15-min inactivity
   const followActivationInFlightRef = useRef(false); // Prevent overlapping Follow Me activations
+  const manualStartPreparationRef = useRef(false);
   const followUserStateRef = useRef(false); // Keep latest follow state for deferred callbacks
   const pendingFollowActivationTimersRef = useRef([]); // Deferred Follow Me activation retries
   const lastUserPanTimeRef = useRef(null); // Track when user last manually panned
@@ -4259,6 +4260,21 @@ function getStepCompletionThresholds(step = null) {
       return;
     }
 
+    const navigationWaypoints = withManualNavigationStart(manualStartPoint, waypoints, userLocation, distanceBetweenMeters, visitedWaypointIndices);
+    const hasPendingManualStart = manualStartPoint && navigationWaypoints.length > 0 &&
+      isSameRoutePoint(navigationWaypoints[0], manualStartPoint) &&
+      needsRouteStartApproach(manualStartPoint, userLocation, distanceBetweenMeters);
+    if (useTomTomMap && userTravelMode !== 'bike' && userTravelMode !== 'pedestrian' && hasPendingManualStart) {
+      if (manualStartPreparationRef.current) return;
+      manualStartPreparationRef.current = true;
+      try {
+        await handleNavigate();
+      } finally {
+        manualStartPreparationRef.current = false;
+      }
+      return;
+    }
+
     await activateFollowMe({ reason: "toggle" });
   }
 
@@ -5250,7 +5266,8 @@ function getStepCompletionThresholds(step = null) {
       autoRerouteSessionCountRef.current = 0;
       autoRerouteNoticeRef.current = { reason: null, shownAt: 0 };
 
-      if (canFollowSelectedRoute(routeCoords, routeSteps, userLocation, distanceBetweenMeters, lastAppliedRouteOriginRef.current)) {
+        if (!needsRouteStartApproach(manualStartPoint, userLocation, distanceBetweenMeters) &&
+          canFollowSelectedRoute(routeCoords, routeSteps, userLocation, distanceBetweenMeters, lastAppliedRouteOriginRef.current)) {
         return;
       }
 
@@ -5264,7 +5281,7 @@ function getStepCompletionThresholds(step = null) {
         const requestId = ++routeRequestId.current;
         mapRoute({
           origin: position,
-          waypoints: waypoints,
+          waypoints: withManualNavigationStart(manualStartPoint, waypoints, position, distanceBetweenMeters, visitedWaypointIndices),
           destination: routeDestination,
           travelMode: userTravelMode,
           routeType: userRouteType,
@@ -7857,9 +7874,11 @@ function getStepCompletionThresholds(step = null) {
     if (!userLocation) return;
 
     if (useTomTomMap && userTravelMode !== "bike" && userTravelMode !== "pedestrian") {
-      if (!destination && !waypoints.length) return;
+      const navigationWaypoints = withManualNavigationStart(manualStartPoint, waypoints, userLocation, distanceBetweenMeters, visitedWaypointIndices);
+      if (!destination && !navigationWaypoints.length) return;
       setSimulateSdkNavigation(false);
       if (!placeOverride && nativeRouteId && routeCoords.length > 1 && routeSteps.length > 0 &&
+          !needsRouteStartApproach(manualStartPoint, userLocation, distanceBetweenMeters) &&
           !needsRouteStartApproach(routeCoords[0], userLocation, distanceBetweenMeters)) {
         await activateFollowMe({ reason: "selected-route-navigate" });
         return;
@@ -7880,7 +7899,9 @@ function getStepCompletionThresholds(step = null) {
       const built = await mapRoute({
         origin: userLocation,
         destination,
-        waypoints: startAlreadyReached ? waypoints.slice(1) : waypoints,
+        waypoints: startAlreadyReached && isSameRoutePoint(navigationWaypoints[0], waypoints[0])
+          ? navigationWaypoints.slice(1)
+          : navigationWaypoints,
         travelMode: userTravelMode,
         routeType: userRouteType,
         avoidMotorways,

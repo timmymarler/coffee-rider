@@ -43,6 +43,27 @@ export function needsRouteStartApproach(start, position, distanceBetweenMeters) 
   return !Number.isFinite(distance) || distance > ROUTE_START_ARRIVAL_METERS;
 }
 
+export function withManualNavigationStart(start, waypoints, position, distanceBetweenMeters, visitedIndices = []) {
+  const result = Array.isArray(waypoints) ? [...waypoints] : [];
+  const selectedStart = coordinates(start);
+  if (!selectedStart) return result;
+
+  const index = result.findIndex(waypoint => {
+    const waypointCoordinates = coordinates(waypoint);
+    if (!waypointCoordinates) return false;
+    const distance = distanceBetweenMeters(selectedStart, waypointCoordinates);
+    return Number.isFinite(distance) && distance <= ROUTE_START_ARRIVAL_METERS;
+  });
+  const reached = !needsRouteStartApproach(selectedStart, position, distanceBetweenMeters);
+  if (reached || (index >= 0 && visitedIndices.includes(index))) {
+    if (index >= 0) result.splice(index, 1);
+    return result;
+  }
+  if (index === 0) return result;
+  const startWaypoint = index >= 0 ? result.splice(index, 1)[0] : start;
+  return [startWaypoint, ...result];
+}
+
 export function canFollowSelectedRoute(routeCoords, routeSteps, position, distanceBetweenMeters, plannedOrigin = null) {
   return Array.isArray(routeCoords) && routeCoords.length > 1 && Boolean(coordinates(routeCoords[0])) &&
     Array.isArray(routeSteps) && routeSteps.length > 0 &&

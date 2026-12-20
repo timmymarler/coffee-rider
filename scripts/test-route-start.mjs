@@ -3,7 +3,7 @@ import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 
 const source = fs.readFileSync(new URL('../core/map/routeStart.js', import.meta.url), 'utf8');
-const { canFollowSelectedRoute, combineSharedRouteApproach, getInviteStart, withSavedRouteStart, omitReachedRouteStart, needsRouteStartApproach, isSavedRouteStart, isSharedRideReady, ROUTE_START_ARRIVAL_METERS } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const { canFollowSelectedRoute, combineSharedRouteApproach, getInviteStart, withManualNavigationStart, withSavedRouteStart, omitReachedRouteStart, needsRouteStartApproach, isSavedRouteStart, isSharedRideReady, ROUTE_START_ARRIVAL_METERS } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 const distance = (first, second) => Math.hypot((first.latitude - second.latitude) * 111000, (first.longitude - second.longitude) * 111000);
 const origin = { lat: 52.1, lng: -0.5, title: 'Meeting point' };
 const later = { lat: 52.2, lng: -0.5, title: 'Stop' };
@@ -30,6 +30,16 @@ assert.equal(needsRouteStartApproach(origin, { latitude: 52.3, longitude: -0.5 }
 assert.equal(needsRouteStartApproach(origin, { latitude: 52.1, longitude: -0.5 }, distance), false);
 assert.equal(needsRouteStartApproach(origin, null, distance), true);
 assert.equal(needsRouteStartApproach(null, { latitude: 52.1, longitude: -0.5 }, distance), false);
+const navigationStart = { latitude: 52.15, longitude: -0.5, title: 'Selected start' };
+const navigationPosition = { latitude: 52.1, longitude: -0.5 };
+const navigationStop = { lat: 52.18, lng: -0.5, title: 'Stop' };
+const storedStart = { lat: 52.15, lng: -0.5, title: 'Selected start', source: 'manual-start' };
+assert.deepEqual(withManualNavigationStart(navigationStart, [], navigationPosition, distance), [navigationStart], 'A missing remote manual start is restored');
+assert.deepEqual(withManualNavigationStart(navigationStart, [storedStart, navigationStop], navigationPosition, distance), [storedStart, navigationStop], 'An existing start is not duplicated');
+assert.deepEqual(withManualNavigationStart(navigationStart, [navigationStop, storedStart], navigationPosition, distance), [storedStart, navigationStop], 'A manual start later in the list is promoted without duplicating it');
+assert.deepEqual(withManualNavigationStart(navigationStart, [storedStart, navigationStop], navigationStart, distance), [navigationStop], 'A start already reached is not requested again');
+assert.deepEqual(withManualNavigationStart(navigationStart, [storedStart, navigationStop], navigationPosition, distance, [0]), [navigationStop], 'An explicitly visited start is not requested again');
+assert.deepEqual(withManualNavigationStart(null, [navigationStop], navigationPosition, distance), [navigationStop], 'Routes without a manual start remain unchanged');
 const selectedCoords = [{ latitude: 52.1, longitude: -0.5 }, { latitude: 52.2, longitude: -0.5 }];
 const sharedLoop = [selectedCoords[0], selectedCoords[1], selectedCoords[0]];
 const sharedSteps = [{ nextManeuver: 'TURN_RIGHT', nextInstruction: 'Turn right' }, { nextManeuver: 'ARRIVE' }];
@@ -325,7 +335,7 @@ assert.equal(sentInvite.routeId, 'route-1');
 assert.equal(followReason, 'ride-invitation-sent');
 const followStartSource = screen.match(/if \(justEnabledFollowMe\) \{[\s\S]*?return; \/\/ Exit early, don't do off-route checking on first run\n    \}/);
 assert.ok(followStartSource, 'Follow Me start logic exists');
-const followStart = new Function('routeCoords', 'routeSteps', 'userLocation', 'mapRoute', 'canFollowSelectedRoute', 'distanceBetweenMeters', 'options', `
+const followStart = new Function('routeCoords', 'routeSteps', 'userLocation', 'mapRoute', 'canFollowSelectedRoute', 'distanceBetweenMeters', 'options', 'withManualNavigationStart', 'needsRouteStartApproach', `
 	const justEnabledFollowMe = true;
 	const autoRerouteSessionCountRef = { current: 0 };
 	const autoRerouteNoticeRef = { current: null };
@@ -333,6 +343,8 @@ const followStart = new Function('routeCoords', 'routeSteps', 'userLocation', 'm
 	const lastAppliedRouteOriginRef = { current: options?.plannedOrigin || null };
 	const routeDestination = { latitude: 52.2, longitude: -0.5 };
 	const waypoints = options?.waypoints || [];
+	const manualStartPoint = options?.manualStartPoint || null;
+	const visitedWaypointIndices = options?.visitedWaypointIndices || [];
 	const userTravelMode = 'motorcycle';
 	const userRouteType = 'curvy';
 	const avoidMotorways = false;
@@ -346,20 +358,27 @@ const followStart = new Function('routeCoords', 'routeSteps', 'userLocation', 'm
 `);
 let replanCount = 0;
 const replan = () => { replanCount += 1; return Promise.resolve(true); };
-followStart(selectedCoords, [{}], { latitude: 52.1, longitude: -0.5 }, replan, canFollowSelectedRoute, distance);
+followStart(selectedCoords, [{}], { latitude: 52.1, longitude: -0.5 }, replan, canFollowSelectedRoute, distance, {}, withManualNavigationStart, needsRouteStartApproach);
 assert.equal(replanCount, 0, 'Follow Me retains the selected route at its start');
-followStart(snappedRoute, [{}], currentPosition, replan, canFollowSelectedRoute, distance, { plannedOrigin: currentPosition });
+followStart(snappedRoute, [{}], currentPosition, replan, canFollowSelectedRoute, distance, { plannedOrigin: currentPosition }, withManualNavigationStart, needsRouteStartApproach);
 assert.equal(replanCount, 0, 'Follow Me retains the selected road-snapped route');
-followStart(selectedCoords, [{}], { latitude: 52.3, longitude: -0.5 }, replan, canFollowSelectedRoute, distance);
+followStart(selectedCoords, [{}], { latitude: 52.3, longitude: -0.5 }, replan, canFollowSelectedRoute, distance, {}, withManualNavigationStart, needsRouteStartApproach);
 assert.equal(replanCount, 1, 'A distant start still recalculates the full route');
 let approachPosition;
 followStart(sharedLoop, sharedSteps, { latitude: 52.3, longitude: -0.5 }, replan, canFollowSelectedRoute, distance, {
 	activeRide: { rideId: 'shared' },
 	waypoints: [{ source: 'round-trip-start' }],
 	buildSharedRideApproach: async position => { approachPosition = position; },
-});
+}, withManualNavigationStart, needsRouteStartApproach);
 assert.deepEqual(approachPosition, { latitude: 52.3, longitude: -0.5 });
 assert.equal(replanCount, 1, 'A shared iOS round trip must not be replanned');
+let followNavigationRequest;
+followStart(selectedCoords, [{}], currentPosition, request => { followNavigationRequest = request; return Promise.resolve(true); }, canFollowSelectedRoute, distance, {
+	plannedOrigin: currentPosition,
+	manualStartPoint: navigationStart,
+	waypoints: [],
+}, withManualNavigationStart, needsRouteStartApproach);
+assert.deepEqual(followNavigationRequest?.waypoints, [navigationStart], 'Follow Me cannot bypass an unreached manual start even when the previous route began at the current position');
 const approachFunctionSource = screen.match(/async function buildSharedRideApproach\(position\) \{[\s\S]*?\n  \}\n\n  async function mapRoute/);
 assert.ok(approachFunctionSource, 'Shared ride approach builder exists');
 const makeApproachBuilder = new Function('state', `
@@ -431,15 +450,102 @@ assert.equal(followEnabled, false, 'A disconnected approach does not start navig
 assert.equal(approachError.title, 'Unable to start ride');
 const navigateSource = screen.match(/async function handleNavigate\(placeOverride = null\) \{[\s\S]*?\n  function attemptRouteFit/);
 assert.ok(navigateSource, 'Navigation start handler exists');
-const makeNavigate = new Function('userLocation', 'routeDestination', 'useTomTomMap', 'userTravelMode', 'waypoints', 'setSimulateSdkNavigation', 'nativeRouteId', 'routeCoords', 'routeSteps', 'needsRouteStartApproach', 'distanceBetweenMeters', 'activateFollowMe', `${navigateSource[0].replace(/\n  function attemptRouteFit$/, '')}; return handleNavigate;`);
+const makeNavigate = new Function('userLocation', 'routeDestination', 'useTomTomMap', 'userTravelMode', 'waypoints', 'setSimulateSdkNavigation', 'nativeRouteId', 'routeCoords', 'routeSteps', 'needsRouteStartApproach', 'distanceBetweenMeters', 'activateFollowMe', 'withManualNavigationStart', `const manualStartPoint = null, visitedWaypointIndices = []; ${navigateSource[0].replace(/\n  function attemptRouteFit$/, '')}; return handleNavigate;`);
 let activationReason;
 const selectedRouteNavigate = makeNavigate(
 	{ latitude: 52.1, longitude: -0.5 }, later, true, 'motorcycle', [], () => {}, 'selected-alternative',
 	[{ latitude: 52.1, longitude: -0.5 }, { latitude: 52.2, longitude: -0.5 }], [{}],
-	needsRouteStartApproach, distance, async ({ reason }) => { activationReason = reason; },
+	needsRouteStartApproach, distance, async ({ reason }) => { activationReason = reason; }, withManualNavigationStart,
 );
 await selectedRouteNavigate();
 assert.equal(activationReason, 'selected-route-navigate', 'Start navigation preserves the selected route without recalculating');
+const makeManualStartNavigate = new Function('state', 'needsRouteStartApproach', 'distanceBetweenMeters', 'withManualNavigationStart', `
+	const { userLocation, routeDestination, manualStartPoint, waypoints, mapRoute, visitedWaypointIndices = [], nativeRouteId = null, routeCoords = [], routeSteps = [] } = state;
+	const useTomTomMap = true, userTravelMode = 'motorcycle';
+	const networkStatus = { isOnline: true }, routeRequestId = { current: 0 }, avoidMotorways = false, userRouteType = 'curvy';
+	const setSimulateSdkNavigation = () => {}, setRouteDestination = () => {}, activateFollowMe = state.activateFollowMe || (async () => {});
+	const normalize = point => point && ({ latitude: point.latitude ?? point.lat, longitude: point.longitude ?? point.lng });
+	const isSavedRouteStart = point => point?.source === 'saved-route-start' || point?.source === 'round-trip-start';
+	const isRoundTripStart = point => point?.source === 'round-trip-start';
+	const isSameRoutePoint = (first, second, threshold = 20) => first && second && distanceBetweenMeters(normalize(first), normalize(second)) <= threshold;
+	const getStartWaypointArrivalDistance = () => 20, START_WAYPOINT_AUTO_SKIP_DISTANCE_METERS = 20, markWaypointVisited = state.markWaypointVisited || (() => {});
+	${navigateSource[0].replace(/\n  function attemptRouteFit$/, '')}
+	return handleNavigate;
+`);
+const remoteStart = { latitude: 52.15, longitude: -0.5, title: 'Selected start' };
+let navigationRequest;
+const manualNavigateState = {
+	userLocation: { latitude: 52.1, longitude: -0.5 }, routeDestination: { latitude: 52.2, longitude: -0.5 },
+	manualStartPoint: remoteStart, waypoints: [], mapRoute: async request => { navigationRequest = request; return true; },
+};
+await makeManualStartNavigate(manualNavigateState, needsRouteStartApproach, distance, withManualNavigationStart)();
+assert.deepEqual(navigationRequest?.waypoints[0], remoteStart, 'Starting Android navigation includes a selected remote start even before waypoint state catches up');
+const androidStartAlreadyPresent = { ...manualNavigateState, waypoints: [storedStart, navigationStop] };
+await makeManualStartNavigate(androidStartAlreadyPresent, needsRouteStartApproach, distance, withManualNavigationStart)();
+assert.deepEqual(navigationRequest.waypoints, [storedStart, navigationStop], 'Android does not duplicate an existing manual start');
+const androidStartReached = { ...manualNavigateState, userLocation: remoteStart, waypoints: [storedStart, navigationStop] };
+await makeManualStartNavigate(androidStartReached, needsRouteStartApproach, distance, withManualNavigationStart)();
+assert.deepEqual(navigationRequest.waypoints, [navigationStop], 'Android does not route back to a start already reached');
+let visitedRoundTripStart;
+const androidRoundTripStart = {
+	...androidStartReached,
+	waypoints: [{ ...storedStart, source: 'round-trip-start' }, navigationStop],
+	markWaypointVisited: index => { visitedRoundTripStart = index; },
+};
+await makeManualStartNavigate(androidRoundTripStart, needsRouteStartApproach, distance, withManualNavigationStart)();
+assert.equal(visitedRoundTripStart, 0, 'An already-reached round-trip start is still marked visited');
+assert.deepEqual(navigationRequest.waypoints, [navigationStop], 'The remaining round-trip waypoint is retained');
+const androidPlannedFromCurrent = { ...manualNavigateState, nativeRouteId: 'old-route', routeCoords: [manualNavigateState.userLocation, manualNavigateState.routeDestination], routeSteps: [{}] };
+navigationRequest = null;
+await makeManualStartNavigate(androidPlannedFromCurrent, needsRouteStartApproach, distance, withManualNavigationStart)();
+assert.deepEqual(navigationRequest?.waypoints[0], remoteStart, 'A stale native route starting at the rider cannot bypass a remote manual start');
+const toggleFollowSource = screen.match(/  async function toggleFollowMe\(\) \{[\s\S]*?\n  \}\n\n  \/\* -+ \*\/\n  \/\* ROUTE TO HOME/);
+assert.ok(toggleFollowSource, 'Follow Me button handler exists');
+const makeFollowToggle = new Function('state', 'needsRouteStartApproach', 'distanceBetweenMeters', 'withManualNavigationStart', `
+	const { userLocation, manualStartPoint, waypoints, visitedWaypointIndices = [], handleNavigate, activateFollowMe } = state;
+	const followUser = false, useTomTomMap = state.useTomTomMap ?? true, userTravelMode = 'motorcycle';
+	const setSimulateSdkNavigation = () => {}, manualStartPreparationRef = state.manualStartPreparationRef || { current: false };
+	const normalize = point => point && ({ latitude: point.latitude ?? point.lat, longitude: point.longitude ?? point.lng });
+	const isSameRoutePoint = (first, second) => distanceBetweenMeters(normalize(first), normalize(second)) <= 20;
+	${toggleFollowSource[0].replace(/\n\n  \/\* -+ \*\/\n  \/\* ROUTE TO HOME$/, '')}
+	return toggleFollowMe;
+`);
+let togglePreparedRoute = 0;
+let toggleStartedDirectly = 0;
+const toggleState = {
+	userLocation: manualNavigateState.userLocation, manualStartPoint: remoteStart, waypoints: [storedStart],
+	handleNavigate: async () => { togglePreparedRoute += 1; },
+	activateFollowMe: async () => { toggleStartedDirectly += 1; },
+};
+await makeFollowToggle(toggleState, needsRouteStartApproach, distance, withManualNavigationStart)();
+assert.equal(togglePreparedRoute, 1, 'Android Follow Me plans an approach to a distant manual start before starting the SDK');
+assert.equal(toggleStartedDirectly, 0, 'Android Follow Me does not start the planned native route before approaching its start');
+await makeFollowToggle({ ...toggleState, userLocation: remoteStart }, needsRouteStartApproach, distance, withManualNavigationStart)();
+assert.equal(toggleStartedDirectly, 1, 'Follow Me starts directly when the selected start is already reached');
+await makeFollowToggle({ ...toggleState, visitedWaypointIndices: [0] }, needsRouteStartApproach, distance, withManualNavigationStart)();
+assert.equal(toggleStartedDirectly, 2, 'Follow Me does not restore an explicitly visited start');
+let releasePreparation;
+let preparationCount = 0;
+const guardedToggle = makeFollowToggle({
+	...toggleState,
+	manualStartPreparationRef: { current: false },
+	handleNavigate: () => { preparationCount += 1; return new Promise(resolve => { releasePreparation = resolve; }); },
+}, needsRouteStartApproach, distance, withManualNavigationStart);
+const firstToggle = guardedToggle();
+await guardedToggle();
+assert.equal(preparationCount, 1, 'Repeated Follow Me taps do not duplicate route preparation');
+releasePreparation();
+await firstToggle;
+let actualFollowReason;
+const actualFollowNavigation = makeManualStartNavigate({
+	...manualNavigateState, waypoints: [storedStart], nativeRouteId: 'planned-route',
+	routeCoords: [remoteStart, manualNavigateState.routeDestination], routeSteps: [{}],
+	activateFollowMe: async ({ reason }) => { actualFollowReason = reason; },
+}, needsRouteStartApproach, distance, withManualNavigationStart);
+navigationRequest = null;
+await makeFollowToggle({ ...toggleState, handleNavigate: actualFollowNavigation }, needsRouteStartApproach, distance, withManualNavigationStart)();
+assert.deepEqual(navigationRequest?.waypoints, [storedStart], 'Follow Me prepares the SDK route through the manual start');
+assert.equal(actualFollowReason, 'sdk-navigate', 'Follow Me starts only after the approach route succeeds');
 const loadSource = screen.match(/const checkAndLoadData = async \(\) => \{[\s\S]*?\n    \};/);
 assert.ok(loadSource, 'Shared route loader exists');
 assert.match(screen, /if \(rideJustStarted && !preserveLoadedRouteForNextRide\)/);
