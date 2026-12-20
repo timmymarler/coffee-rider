@@ -73,10 +73,107 @@ assert.ok(inviteAcceptance, 'Invite acceptance sequence exists');
 assert.ok(inviteAcceptance[0].indexOf('setPendingSavedRouteId(invite.routeId)') < inviteAcceptance[0].indexOf('await createActiveRide('));
 assert.ok(inviteAcceptance[0].indexOf('setEnableFollowMeAfterLoad(true)') < inviteAcceptance[0].indexOf('await createActiveRide('));
 const screen = fs.readFileSync(new URL('../core/screens/MapScreenRN-TomTom.js', import.meta.url), 'utf8');
+const explicitStartSource = screen.match(/  function applyExplicitStartPoint\(startPoint\) \{[\s\S]*?\n  \}\n\n  const handleAddWaypoint/);
+const routeBuilderSource = screen.match(/  async function buildRoute\([\s\S]*?\n  \}\n\n  async function loadSavedRouteById/);
+assert.ok(explicitStartSource && routeBuilderSource, 'Explicit-start handler and route builder exist');
+const makeStartPlanner = new Function('state', 'distanceBetweenMeters', `
+	const { userLocation, manualStartPoint, waypoints, routeDestination, followUser, activeRide, calls } = state;
+	const routeRequestId = state.routeRequestId ?? { current: 1 }, activePlanningRequestRef = state.activePlanningRequestRef ?? { current: null };
+	const setIsGeneratingRoute = value => { state.generating = value; };
+	const lastRouteBuildLocationRef = {}, lastRouteTypeRef = {}, lastRoutePreferencesRef = {}, lastWaypoints = {}, lastManualStartPointRef = {};
+	const autoSkippedStartWaypointRef = { current: false }, visitedWaypointIndices = [];
+	const userRouteType = 'curvy', customHilliness = 'normal', customWindingness = 'normal', avoidOptions = {}, avoidMotorways = false;
+	const userTravelMode = 'motorcycle', START_WAYPOINT_AUTO_SKIP_DISTANCE_METERS = 180;
+	const normalizeCoord = point => point && ({ latitude: point.latitude ?? point.lat, longitude: point.longitude ?? point.lng });
+	const isSameRoutePoint = (first, second) => distanceBetweenMeters(normalizeCoord(first), normalizeCoord(second)) <= 20;
+	const getStartWaypointArrivalDistance = () => 180, markWaypointVisited = () => {};
+	const determineRouteAction = start => ({ start, waypoints: [start, ...waypoints], destination: routeDestination, action: 'set-start' });
+	const updateRouteUIState = structure => { state.updated = structure; };
+	const mapRoute = async options => { calls.push(options); return false; };
+	${routeBuilderSource[0].replace(/\n\n  async function loadSavedRouteById$/, '')}
+	${explicitStartSource[0].replace(/\n\n  const handleAddWaypoint$/, '')}
+	return applyExplicitStartPoint;
+`);
+const selectedManualStart = { latitude: 48.8, longitude: 2.3, title: 'Start' };
+const fixedStartState = { userLocation: { latitude: 52.1, longitude: -0.5 }, manualStartPoint: null, waypoints: [], routeDestination: null, followUser: false, activeRide: null, calls: [] };
+makeStartPlanner(fixedStartState, distance)(selectedManualStart);
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(fixedStartState.updated.start, selectedManualStart, 'The selected start is retained');
+assert.equal(fixedStartState.calls.length, 0, 'Selecting only a start does not request a route from the current position');
+const pendingStartState = { ...fixedStartState, calls: [], routeRequestId: { current: 0 }, activePlanningRequestRef: { current: 'old request' }, generating: true };
+makeStartPlanner(pendingStartState, distance)(selectedManualStart);
+assert.equal(pendingStartState.routeRequestId.current, 1, 'Selecting a start invalidates an older in-flight request');
+assert.equal(pendingStartState.activePlanningRequestRef.current, null);
+assert.equal(pendingStartState.generating, false, 'A start-only selection clears the old planning indicator');
+const existingRouteState = { ...fixedStartState, calls: [], routeDestination: { latitude: 49, longitude: 3, title: 'Destination' } };
+makeStartPlanner(existingRouteState, distance)(selectedManualStart);
+await new Promise(resolve => setImmediate(resolve));
+assert.deepEqual(existingRouteState.calls[0]?.origin, selectedManualStart, 'Changing the start of an existing route uses the new start immediately');
+assert.deepEqual(existingRouteState.calls[0]?.waypoints, [], 'The selected start is not duplicated as a planning waypoint');
+const waypointRouteState = { ...fixedStartState, calls: [], waypoints: [{ latitude: 49, longitude: 3, title: 'Waypoint' }] };
+makeStartPlanner(waypointRouteState, distance)(selectedManualStart);
+await new Promise(resolve => setImmediate(resolve));
+assert.deepEqual(waypointRouteState.calls[0]?.origin, selectedManualStart, 'A start and waypoint form a valid plan');
+assert.equal(waypointRouteState.calls[0]?.waypoints.length, 1, 'The waypoint remains available as the route destination');
+const followingStartState = { ...fixedStartState, calls: [], followUser: true };
+makeStartPlanner(followingStartState, distance)(selectedManualStart);
+await new Promise(resolve => setImmediate(resolve));
+assert.deepEqual(followingStartState.calls[0]?.origin, followingStartState.userLocation, 'Active navigation still routes from the current location');
+assert.equal(followingStartState.calls[0]?.waypoints[0], selectedManualStart, 'Active navigation retains the selected start');
+const automaticPlanningEffect = screen.match(/  useEffect\(\(\) => \{\s*if \(skipNextRebuildRef\.current\)[\s\S]*?\n  \}, \[routeDestination, waypoints, routeClearedByUser, userLocation, userRouteType, customHilliness, customWindingness, avoidOptions, manualStartPoint\]\);/);
+assert.ok(automaticPlanningEffect, 'Automatic planning effect exists');
+const runAutomaticPlanning = new Function('state', 'distanceBetween', `
+	const { routeDestination, waypoints, userLocation, manualStartPoint, routeCoords = [], followUser = false } = state;
+	const userRouteType = 'curvy', customHilliness = 'normal', customWindingness = 'normal', avoidOptions = {};
+	const routeClearedByUser = false, skipNextRebuildRef = { current: false }, isLoadingSavedRouteRef = { current: false };
+	const lastRoutePreferencesRef = { current: state.previousPreferences ?? JSON.stringify({ routeType: userRouteType, hilliness: customHilliness, windingness: customWindingness, avoids: avoidOptions }) };
+	const lastWaypoints = { current: state.previousWaypoints ?? waypoints }, lastManualStartPointRef = { current: state.previousStart ?? manualStartPoint };
+	const lastRouteBuildLocationRef = { current: state.previousOrigin }, routeRequestId = { current: 1 };
+	const MIN_ROUTE_REBUILD_DISTANCE_METERS = 10;
+	const normalize = point => point && ({ latitude: point.latitude ?? point.lat, longitude: point.longitude ?? point.lng });
+	const isSameRoutePoint = (first, second) => distanceBetween(normalize(first), normalize(second)) <= 20;
+	const setRouteCoords = () => {}, setRouteVersion = () => {};
+	const buildRoute = async options => { state.calls.push(options); };
+	const useEffect = callback => callback();
+	${automaticPlanningEffect[0]}
+`);
+const automaticState = {
+	routeDestination: { latitude: 49, longitude: 3 },
+	waypoints: [selectedManualStart], manualStartPoint: selectedManualStart,
+	previousOrigin: selectedManualStart, userLocation: { latitude: 52.1, longitude: -0.5 }, calls: [],
+};
+runAutomaticPlanning(automaticState, distance);
+assert.equal(automaticState.calls.length, 0, 'Live GPS updates do not rebuild a route with an unchanged remote start');
+const changedPreferenceState = { ...automaticState, calls: [], previousPreferences: 'different' };
+runAutomaticPlanning(changedPreferenceState, distance);
+assert.equal(changedPreferenceState.calls.length, 1, 'Changing route preferences still rebuilds a fixed-start route');
+const changedWaypointState = { ...automaticState, calls: [], previousWaypoints: [] };
+runAutomaticPlanning(changedWaypointState, distance);
+assert.equal(changedWaypointState.calls.length, 1, 'Changing waypoints still rebuilds a fixed-start route');
+const startOnlyState = { ...automaticState, calls: [], routeDestination: null, previousPreferences: 'different' };
+runAutomaticPlanning(startOnlyState, distance);
+assert.equal(startOnlyState.calls.length, 0, 'The automatic effect does not route a start-only plan');
+const liveOriginState = { ...automaticState, calls: [], manualStartPoint: null, previousStart: null, previousOrigin: selectedManualStart };
+runAutomaticPlanning(liveOriginState, distance);
+assert.equal(liveOriginState.calls.length, 1, 'Routes without a manual start still rebuild when the user moves');
+const clearedStartState = { ...automaticState, calls: [], manualStartPoint: null, previousStart: selectedManualStart, previousOrigin: automaticState.userLocation };
+runAutomaticPlanning(clearedStartState, distance);
+assert.equal(clearedStartState.calls.length, 1, 'Clearing the fixed start still rebuilds from the current position');
+const waypointOnlyState = { ...automaticState, calls: [], manualStartPoint: null, previousStart: null, routeDestination: null, previousWaypoints: [] };
+runAutomaticPlanning(waypointOnlyState, distance);
+assert.equal(waypointOnlyState.calls.length, 1, 'A waypoint without a fixed start remains a valid route target');
+const followingEffectState = { ...automaticState, calls: [], followUser: true, previousPreferences: 'different' };
+runAutomaticPlanning(followingEffectState, distance);
+assert.equal(followingEffectState.calls.length, 0, 'The planning effect does not interfere with active navigation');
+const staleRouteGuard = screen.match(/if \(requestId != null && requestId !== routeRequestId\.current\) \{[\s\S]*?return false;\s*\}/);
+assert.ok(staleRouteGuard, 'Stale route result guard exists');
+const acceptsRouteResult = new Function('requestId', 'routeRequestId', `${staleRouteGuard[0]} return true;`);
+assert.equal(acceptsRouteResult(0, { current: 1 }), false, 'Request ID zero is rejected after cancellation');
+assert.equal(acceptsRouteResult(1, { current: 1 }), true, 'The latest route result is accepted');
 const planningFetch = screen.match(/    const planningToken = !skipFitToView[\s\S]*?\n    \}\n\n    if \(!result\)/);
 assert.ok(planningFetch, 'Route planning indicator follows the route fetch');
 const makePlanningFetch = new Function('options', `
-	const { activePlanningRequestRef, setIsGeneratingRoute, fetchRoute, setPostbox, skipFitToView = false, followUser = false } = options;
+	const { activePlanningRequestRef, setIsGeneratingRoute, fetchRoute, setPostbox, skipFitToView = false, followUser = false, requestId = null, routeRequestId = { current: 0 } } = options;
 	const startCoord = {}, finalDestination = {}, normalizedIntermediates = [], travelMode = 'motorcycle';
 	const routeType = 'curvy', routeTypeMap = {}, useCache = false, isNavigationMode = false;
 	const customHilliness = 'normal', customWindingness = 'normal', avoidMotorwaysOverride = false;
@@ -110,6 +207,18 @@ try {
 }
 assert.equal(planningState.visible, false, 'A failed route request clears the indicator');
 assert.equal(routeError.title, 'Routing error');
+let rejectStaleRoute;
+let staleError;
+const staleRequestId = { current: 0 };
+const stalePlanning = makePlanningFetch({
+	...planningState, requestId: 0, routeRequestId: staleRequestId,
+	fetchRoute: () => new Promise((resolve, reject) => { rejectStaleRoute = reject; }),
+	setPostbox: error => { staleError = error; },
+})();
+staleRequestId.current = 1;
+rejectStaleRoute(new Error('old request failed'));
+await stalePlanning;
+assert.equal(staleError, undefined, 'A cancelled request cannot report an obsolete routing error');
 let finishBackgroundRoute;
 const backgroundPlanning = makePlanningFetch({ ...planningState, skipFitToView: true, fetchRoute: () => new Promise(resolve => { finishBackgroundRoute = resolve; }) })();
 assert.equal(planningState.visible, false, 'Background navigation reroutes do not show the planning indicator');

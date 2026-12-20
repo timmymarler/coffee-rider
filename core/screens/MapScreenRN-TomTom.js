@@ -3201,10 +3201,17 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
     });
 
     updateRouteUIState(structure);
+    const requestId = ++routeRequestId.current;
+    activePlanningRequestRef.current = null;
+    setIsGeneratingRoute(false);
+
+    if (!followUser && !activeRide && !structure.destination && structure.waypoints.length <= 1) return;
 
     buildRoute({
+      startOverride: structure.start,
       waypointsOverride: structure.waypoints,
       destinationOverride: structure.destination,
+      requestId,
     }).catch((error) => console.warn('[applyExplicitStartPoint] Build error:', error));
   }
 
@@ -6523,8 +6530,9 @@ function getStepCompletionThresholds(step = null) {
       return;
     }
 
-    const hasInputs =
-      routeDestination !== null || waypoints.length > 0;
+    const hasOnlyManualStart = manualStartPoint && !routeDestination && waypoints.length === 1 &&
+      isSameRoutePoint(waypoints[0], manualStartPoint);
+    const hasInputs = !hasOnlyManualStart && (routeDestination !== null || waypoints.length > 0);
 
     if (!hasInputs) {
       if (routeCoords.length > 0) {
@@ -6606,7 +6614,7 @@ function getStepCompletionThresholds(step = null) {
     // This prevents excessive API calls from GPS noise (small accuracy variations)
     // Skip the movement threshold when any route preference, stop, or origin changed.
     if (!routePreferencesChanged && !waypointsChanged && !manualStartPointCleared && lastRouteBuildLocationRef.current) {
-      const distanceMoved = distanceBetween(lastRouteBuildLocationRef.current, userLocation);
+      const distanceMoved = distanceBetween(lastRouteBuildLocationRef.current, manualStartPoint || userLocation);
       if (distanceMoved < MIN_ROUTE_REBUILD_DISTANCE_METERS) {
         return; // Skip rebuild if movement is less than threshold
       }
@@ -7115,6 +7123,7 @@ function getStepCompletionThresholds(step = null) {
         vehicleHeading, // Pass heading to prevent backward rerouting
       });
     } catch (error) {
+      if (requestId != null && requestId !== routeRequestId.current) return false;
       console.warn('[mapRoute] Error fetching route:', error.message);
       const isUnauthorized = /\b401\b|unauthorized/i.test(error.message || "");
       const routeProvider = travelMode === "pedestrian" || travelMode === "bike" ? "Google Directions" : "TomTom Routing";
@@ -7146,7 +7155,7 @@ function getStepCompletionThresholds(step = null) {
     }
 
     // Check if this result is still relevant (request ID hasn't changed)
-    if (requestId && requestId !== routeRequestId.current) {
+    if (requestId != null && requestId !== routeRequestId.current) {
       console.log("[mapRoute] Request ID mismatch - expected:", routeRequestId.current, "got:", requestId, "- discarding stale result");
       return false;
     }
@@ -7444,12 +7453,14 @@ function getStepCompletionThresholds(step = null) {
     destinationOverride = null, 
     requestId,
     waypointsOverride = null,
+    startOverride = null,
     skipCameraFit = false,
   } = {}) {
     const finalRequestId = requestId || routeRequestId.current;
     
     const effectiveWaypoints = waypointsOverride !== null ? waypointsOverride : waypoints;
     const effectiveDestination = destinationOverride || routeDestination;
+    const effectiveStart = startOverride || manualStartPoint;
     
     console.log("[buildRoute] Starting");
     console.log(`  requestId: ${finalRequestId}`);
@@ -7475,7 +7486,7 @@ function getStepCompletionThresholds(step = null) {
 
     // Track what we're using for comparison
     if (userLocation) {
-      const startCoord = normalizeCoord(manualStartPoint || userLocation);
+      const startCoord = normalizeCoord(effectiveStart || userLocation);
       lastRouteBuildLocationRef.current = startCoord;
       lastRouteTypeRef.current = userRouteType;
       lastRoutePreferencesRef.current = JSON.stringify({
@@ -7485,19 +7496,19 @@ function getStepCompletionThresholds(step = null) {
         avoids: avoidOptions,
       });
       lastWaypoints.current = effectiveWaypoints;
-      lastManualStartPointRef.current = manualStartPoint;
+      lastManualStartPointRef.current = effectiveStart;
     }
 
     // During Follow Me / joined rides, route from current location and keep the
     // original chosen start point as waypoint[0]. In planning mode, avoid duplicating
     // the manual start point as both origin and waypoint[0].
-    const origin = (followUser || activeRide) ? userLocation : (manualStartPoint || userLocation);
-    const promotedStartWaypoint = manualStartPoint
+    const origin = (followUser || activeRide) ? userLocation : (effectiveStart || userLocation);
+    const promotedStartWaypoint = effectiveStart
       ? {
-          latitude: manualStartPoint.latitude,
-          longitude: manualStartPoint.longitude,
-          title: manualStartPoint.title || 'Start point',
-          source: manualStartPoint.source || 'manual-start',
+          latitude: effectiveStart.latitude,
+          longitude: effectiveStart.longitude,
+          title: effectiveStart.title || 'Start point',
+          source: effectiveStart.source || 'manual-start',
         }
       : null;
     const hasPromotedStart = promotedStartWaypoint && effectiveWaypoints.length > 0 && isSameRoutePoint(effectiveWaypoints[0], promotedStartWaypoint);
@@ -7527,7 +7538,7 @@ function getStepCompletionThresholds(step = null) {
       ? (promotedStartWaypoint && !hasPromotedStart
           ? [promotedStartWaypoint, ...effectiveWaypoints.filter((wp) => !isSameRoutePoint(wp, promotedStartWaypoint))]
           : effectiveWaypoints)
-      : (manualStartPoint && hasPromotedStart
+      : (effectiveStart && hasPromotedStart
           ? effectiveWaypoints.slice(1)
           : effectiveWaypoints);
 
