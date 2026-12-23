@@ -744,6 +744,10 @@ const DEFAULT_MAP_STATE = {
 
 function inRegion(p, region) {
   if (!region) return false;
+  if ([region.south, region.north, region.west, region.east].every(Number.isFinite)) {
+    return p.latitude >= region.south && p.latitude <= region.north &&
+      p.longitude >= region.west && p.longitude <= region.east;
+  }
   const { latitude, longitude, latitudeDelta, longitudeDelta } = region;
   return (
     p.latitude >= latitude - latitudeDelta / 2 &&
@@ -755,6 +759,17 @@ function inRegion(p, region) {
 
 function expandRegion(region, factor = 1.4) {
   if (!region) return null;
+  if ([region.south, region.north, region.west, region.east].every(Number.isFinite)) {
+    const latitudePadding = (region.north - region.south) * (factor - 1) / 2;
+    const longitudePadding = (region.east - region.west) * (factor - 1) / 2;
+    return {
+      ...region,
+      south: region.south - latitudePadding,
+      north: region.north + latitudePadding,
+      west: region.west - longitudePadding,
+      east: region.east + longitudePadding,
+    };
+  }
   return {
     ...region,
     latitudeDelta: region.latitudeDelta * factor,
@@ -8793,7 +8808,7 @@ function getStepCompletionThresholds(step = null) {
             routeColor={getRouteStyle(userTravelMode, theme, isNavigationMode).mainColor}
             fitRoute={!isNavigationMode}
             fitRequestId={routeFitRequestId}
-            followNavigation={(sdkNavigationEnabled || (followUser && (userTravelMode === "bike" || userTravelMode === "pedestrian"))) && !hasArrivedAtDestination}
+            followNavigation={followUser && !hasArrivedAtDestination}
             onPlacePress={(event) => {
               const placeId = event.nativeEvent?.placeId;
               if (placeId) setSelectedPlaceId(placeId);

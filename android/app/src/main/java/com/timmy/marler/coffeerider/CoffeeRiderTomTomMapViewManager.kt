@@ -67,7 +67,9 @@ class CoffeeRiderTomTomMapView(context: ThemedReactContext) : FrameLayout(contex
   private val renderedPlaces = mutableMapOf<String, Pair<PlaceMarker, Marker>>()
   private val iconTypeface by lazy { Typeface.createFromAsset(context.assets, MATERIAL_COMMUNITY_FONT) }
   private val cameraEventHandler = Handler(Looper.getMainLooper())
+  private var cameraChangeScheduled = false
   private val dispatchCameraChange = Runnable {
+    cameraChangeScheduled = false
     val map = tomTomMap ?: return@Runnable
     val camera = map.cameraPosition
     val delta = 360.0 / 2.0.pow(camera.zoom)
@@ -84,8 +86,8 @@ class CoffeeRiderTomTomMapView(context: ThemedReactContext) : FrameLayout(contex
       val corners = listOf(region.farLeft, region.nearLeft, region.farRight, region.nearRight)
       payload.putDouble("south", corners.minOf { it.latitude })
       payload.putDouble("north", corners.maxOf { it.latitude })
-      payload.putDouble("west", minOf(region.farLeft.longitude, region.nearLeft.longitude))
-      payload.putDouble("east", maxOf(region.farRight.longitude, region.nearRight.longitude))
+      payload.putDouble("west", corners.minOf { it.longitude })
+      payload.putDouble("east", corners.maxOf { it.longitude })
     }
     reactContext.getJSModule(RCTEventEmitter::class.java).receiveEvent(id, "topCameraChange", payload)
   }
@@ -121,8 +123,10 @@ class CoffeeRiderTomTomMapView(context: ThemedReactContext) : FrameLayout(contex
     reactContext.getJSModule(RCTEventEmitter::class.java).receiveEvent(id, "topPlaceLongPress", payload)
   }
   private val cameraChangeListener = CameraChangeListener {
-    cameraEventHandler.removeCallbacks(dispatchCameraChange)
-    cameraEventHandler.postDelayed(dispatchCameraChange, CAMERA_EVENT_DEBOUNCE_MS)
+    if (!cameraChangeScheduled) {
+      cameraChangeScheduled = true
+      cameraEventHandler.postDelayed(dispatchCameraChange, CAMERA_EVENT_INTERVAL_MS)
+    }
   }
   private val resumeFollow = Runnable {
     val camera = tomTomMap?.cameraPosition
@@ -180,7 +184,10 @@ class CoffeeRiderTomTomMapView(context: ThemedReactContext) : FrameLayout(contex
       applyFollowCamera()
       renderOverlays()
       animateToCameraTarget()
-      cameraEventHandler.post(dispatchCameraChange)
+      if (!cameraChangeScheduled) {
+        cameraChangeScheduled = true
+        cameraEventHandler.post(dispatchCameraChange)
+      }
     }
     context.addLifecycleEventListener(this)
   }
@@ -548,7 +555,7 @@ class CoffeeRiderTomTomMapView(context: ThemedReactContext) : FrameLayout(contex
     private const val DEFAULT_FOLLOW_ZOOM = 16.0
     private const val DEFAULT_FOLLOW_TILT = 35.0
     private const val FOLLOW_RESUME_DELAY_MS = 10_000L
-    private const val CAMERA_EVENT_DEBOUNCE_MS = 120L
+    private const val CAMERA_EVENT_INTERVAL_MS = 500L
     private const val PLACE_LONG_PRESS_RADIUS_METERS = 35.0
     private const val MATERIAL_COMMUNITY_FONT = "MaterialCommunityIcons.ttf"
     private const val DEFAULT_ICON_GLYPH = 0xF0C3
