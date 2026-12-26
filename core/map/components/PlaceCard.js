@@ -45,9 +45,11 @@ import {
     Text,
     TextInput,
     TouchableOpacity,
+    useWindowDimensions,
     View
 } from "react-native";
 import { RIDER_CATEGORIES } from "../../config/categories/rider";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 const PLACE_CARD_MAX_HEIGHT = 0.7 * Dimensions.get("window").height;
 const PLACE_CARD_EXTRA_SCROLL = Math.round(PLACE_CARD_MAX_HEIGHT * 0.5);
@@ -149,6 +151,7 @@ const AMENITY_KEY_MAP = {
 export default function PlaceCard({
   place,
   onClose,
+  onKeepRoute,
   userLocation,
   hasRoute = false,
   routeMeta = null,
@@ -159,7 +162,15 @@ export default function PlaceCard({
   isLandscape = false,
   isVisited = false,
   onMarkVisited = null,
+  showRideActions = false,
+  routeReady = false,
+  canInviteRide = false,
+  canStartRide = false,
+  onInviteRide = null,
+  onStartRide = null,
 }) {
+  const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
   const resolvePlaceLabel = (value) => {
     if (typeof value?.title === "string" && value.title.trim()) return value.title.trim();
     if (typeof value?.name === "string" && value.name.trim()) return value.name.trim();
@@ -1080,18 +1091,12 @@ export default function PlaceCard({
   const handleAddPhoto = async () => {
     if (!user || !place?.id) return;
     if (!canUploadCrPhoto) {
-      showPostBox({
-        type: "info",
-        message: "Free users can upload up to 2 photos per place. Upgrade to Pro for unlimited uploads.",
-      });
+      Alert.alert("Photo limit reached", "Free users can upload up to 2 photos per place. Upgrade to Pro for unlimited uploads.");
       return;
     }
 
-    const mediaTypeImages = ImagePicker.MediaType?.Images || ImagePicker.MediaTypeOptions.Images;
-    const mediaTypes = ImagePicker.MediaType ? [mediaTypeImages] : mediaTypeImages;
-
     const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes,
+      mediaTypes: ['images'],
       allowsEditing: true,     // 🔥 enable crop UI
       quality: 0.8,
       base64: true,
@@ -1330,8 +1335,9 @@ export default function PlaceCard({
   /* ------------------------------------------------------------------ */
 
   return (
+    <>
     <KeyboardAvoidingView
-      style={styles.container}
+      style={[styles.container, { bottom: insets.bottom + 144, maxHeight: Math.max(100, Math.min(windowHeight * 0.7, windowHeight - insets.top - insets.bottom - 164)) }]}
       behavior={Platform.OS === "ios" ? "padding" : "height"}
       keyboardVerticalOffset={Platform.OS === "ios" ? 120 : 100}
     >
@@ -1433,74 +1439,46 @@ export default function PlaceCard({
 
         </View>
 
-        {/* Floating action bar */}
+        {capabilities.isAdmin && (
         <View style={styles.photoActionBar}>
-          {isCr && currentUid && canUploadCrPhoto && (
-            <TouchableOpacity
-              style={styles.photoActionButton}
-              onPress={handleAddPhoto}
-            >
-              <Ionicons name="camera" size={18} color="#fff" />
-            </TouchableOpacity>
-          )}
-
-
-          {canPreviewSingleRoute && (
-            <TouchableOpacity
-              /* Route options */
-              style={styles.photoActionButton}
-              onPress={() => {
-                // Always show the same route action options used by marker long
-                // press, whether or not a route is currently built.
-                try {
-                  onShowRouteOptions?.(safePlace);
-                } catch (error) {
-                  console.error('[PlaceCard] Error opening route options:', error);
-                }
-                // Close the card after handling the route action
-                onClose();
-              }}
-            >
-              <MaterialCommunityIcons
-                name="map-marker-path"
-                size={18}
-                color="#fff"
-              />
-            </TouchableOpacity>
-          )}
           {!googlePlaceId && canUseGooglePlacesApi && (
             <TouchableOpacity
-              style={styles.photoActionButton}
+              style={styles.adminActionButton}
               onPress={handleResyncWithGoogle}
             >
-              <MaterialCommunityIcons name="sync" size={18} color="#fff" />
+              <MaterialCommunityIcons name="sync" size={20} color={theme.colors.text} />
+              <Text style={styles.floatingActionText}>Sync Google</Text>
             </TouchableOpacity>
           )}
           {capabilities.isAdmin && googlePlaceId && (
             <TouchableOpacity
-              style={styles.photoActionButton}
+              style={styles.adminActionButton}
               onPress={handleRefreshGoogleData}
             >
-              <MaterialCommunityIcons name="refresh" size={18} color="#fff" />
+              <MaterialCommunityIcons name="refresh" size={20} color={theme.colors.text} />
+              <Text style={styles.floatingActionText}>Refresh</Text>
             </TouchableOpacity>
           )}
-
-          {/* Mark as Visited — shown for any CR place when user is logged in */}
-          {isCr && currentUid && onMarkVisited && (
-            <TouchableOpacity
-              style={[styles.photoActionButton, isVisited && styles.visitedActionButton]}
-              onPress={() => onMarkVisited(safePlace.id, isVisited)}
-            >
-              <MaterialCommunityIcons
-                name={isVisited ? "map-marker-check" : "map-marker-plus-outline"}
-                size={18}
-                color="#fff"
-              />
-            </TouchableOpacity>
-          )}
-
         </View>
+        )}
       </View>
+
+      {(isCr && currentUid && (canUploadCrPhoto || onMarkVisited)) && (
+        <View style={styles.placeActions}>
+          {canUploadCrPhoto && (
+            <TouchableOpacity style={styles.placeActionButton} onPress={handleAddPhoto} accessibilityRole="button" accessibilityLabel="Add Photo">
+              <Ionicons name="camera" size={20} color={theme.colors.text} />
+              <Text style={styles.floatingActionText}>Add Photo</Text>
+            </TouchableOpacity>
+          )}
+          {onMarkVisited && (
+            <TouchableOpacity style={[styles.placeActionButton, isVisited && styles.visitedActionButton]} onPress={() => onMarkVisited(safePlace.id, isVisited)} accessibilityRole="button" accessibilityLabel="Visited" accessibilityState={{ selected: isVisited }}>
+              <MaterialCommunityIcons name={isVisited ? "map-marker-check" : "map-marker-plus-outline"} size={20} color={theme.colors.text} />
+              <Text style={styles.floatingActionText}>Visited</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      )}
 
       {/* INFO */}
       <ScrollView
@@ -2017,6 +1995,23 @@ export default function PlaceCard({
         </Pressable>
       </Modal>
     </KeyboardAvoidingView>
+    {showRideActions && canPreviewSingleRoute && (
+      <View style={[styles.floatingActions, { bottom: insets.bottom + 64 }]}>
+        <TouchableOpacity style={[styles.floatingActionButton, !routeReady && styles.disabledActionButton]} onPress={onKeepRoute} disabled={!routeReady} accessibilityRole="button" accessibilityLabel="Show Route" accessibilityState={{ disabled: !routeReady }}>
+          <MaterialCommunityIcons name="map-marker-path" size={20} color={theme.colors.text} />
+          <Text style={styles.floatingActionText} numberOfLines={1} adjustsFontSizeToFit>Show Route</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={[styles.floatingActionButton, (!routeReady || !canInviteRide) && styles.disabledActionButton]} onPress={() => { onKeepRoute(); onInviteRide?.(); }} disabled={!routeReady || !canInviteRide} accessibilityRole="button" accessibilityLabel="Invite To Ride" accessibilityState={{ disabled: !routeReady || !canInviteRide }}>
+          <MaterialCommunityIcons name="account-multiple-plus" size={20} color={theme.colors.text} />
+          <Text style={styles.floatingActionText} numberOfLines={1} adjustsFontSizeToFit>Invite To Ride</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={[styles.floatingActionButton, (!routeReady || !canStartRide) && styles.disabledActionButton]} onPress={() => { onKeepRoute(); onStartRide?.(); }} disabled={!routeReady || !canStartRide} accessibilityRole="button" accessibilityLabel="Start Ride" accessibilityState={{ disabled: !routeReady || !canStartRide }}>
+          <MaterialCommunityIcons name="navigation" size={20} color={theme.colors.text} />
+          <Text style={styles.floatingActionText} numberOfLines={1} adjustsFontSizeToFit>Start Ride</Text>
+        </TouchableOpacity>
+      </View>
+    )}
+    </>
   );
 }
 
@@ -2028,11 +2023,11 @@ function createStyles(theme, isLandscape) {
   return {
     container: {
       position: "absolute",
-      bottom: isLandscape ? 16 : 100,
+      bottom: 140,
       left: isLandscape ? 80 : 10,
       right: isLandscape ? 350 : 10,
       maxHeight: "70%",
-      backgroundColor: theme.colors.primaryDark,
+      backgroundColor: `${theme.colors.primaryDark}D9`,
       borderRadius: 16,
       overflow: "hidden",
       elevation: 10,
@@ -2451,14 +2446,67 @@ function createStyles(theme, isLandscape) {
       gap: 8,
     },
 
-    photoActionButton: {
-      width: 40,
-      height: 40,
-      borderRadius: 20,
-      backgroundColor: theme.colors.accentDark, // accentDark
+    floatingActions: {
+      position: "absolute",
+      left: 10,
+      right: 10,
+      flexDirection: "row",
+      gap: 8,
+      zIndex: 3100,
+    },
+    placeActions: {
+      flexDirection: "row",
+      justifyContent: "flex-end",
+      gap: 8,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+    },
+    placeActionButton: {
+      minHeight: 44,
+      paddingHorizontal: 14,
+      borderRadius: 24,
+      backgroundColor: theme.colors.primaryLight,
+      borderWidth: 1,
+      borderColor: theme.colors.tabBarInactive,
+      flexDirection: "row",
+      gap: 6,
       justifyContent: "center",
       alignItems: "center",
-      elevation: 4,
+    },
+    disabledActionButton: {
+      opacity: 0.5,
+    },
+    floatingActionText: {
+      fontSize: 14,
+      fontWeight: "700",
+      color: theme.colors.text,
+      textAlign: "center",
+      flexShrink: 1,
+    },
+    adminActionButton: {
+      minHeight: 48,
+      paddingHorizontal: 12,
+      paddingVertical: 12,
+      borderRadius: 24,
+      backgroundColor: theme.colors.primaryLight,
+      flexDirection: "row",
+      gap: 6,
+      alignItems: "center",
+    },
+    floatingActionButton: {
+      flex: 1,
+      minHeight: 48,
+      paddingHorizontal: 10,
+      paddingVertical: 12,
+      borderRadius: 24,
+      backgroundColor: theme.colors.primaryLight,
+      borderWidth: 1,
+      borderColor: theme.colors.tabBarInactive,
+      flexDirection: "row",
+      gap: 6,
+      justifyContent: "center",
+      alignItems: "center",
+      elevation: 6,
       shadowColor: "#000",
       shadowOpacity: 0.25,
       shadowRadius: 4,

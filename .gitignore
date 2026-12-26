@@ -86,6 +86,9 @@ android/app/src/main/java/com/timmy/marler/coffeerider/*
 
 !ios/
 ios/*
+!ios/CoffeeRider/
+ios/CoffeeRider/*
+!ios/CoffeeRider/CoffeeRiderRouteGestureView.m
 !ios/CoffeeRider.xcodeproj/
 ios/CoffeeRider.xcodeproj/*
 !ios/CoffeeRider.xcodeproj/project.pbxproj

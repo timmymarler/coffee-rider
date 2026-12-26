@@ -6,11 +6,14 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Point
 import android.graphics.Typeface
 import android.util.LruCache
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import kotlin.time.Duration.Companion.milliseconds
 import com.facebook.react.bridge.Arguments
@@ -60,6 +63,12 @@ class CoffeeRiderTomTomMapView(context: ThemedReactContext) : FrameLayout(contex
   private var fitRequestId = -1
   private var followNavigation = false
   private var followPausedByUser = false
+  private var routeEditingEnabled = false
+  private var routeDragStart: GeoPoint? = null
+  private var routeDragMarker: Marker? = null
+  private var routeDragging = false
+  private var routeTouchX = 0f
+  private var routeTouchY = 0f
   private var cameraTarget: CameraOptions? = null
   private var mapReady = false
   private var disposed = false
@@ -67,6 +76,17 @@ class CoffeeRiderTomTomMapView(context: ThemedReactContext) : FrameLayout(contex
   private val renderedPlaces = mutableMapOf<String, Pair<PlaceMarker, Marker>>()
   private val iconTypeface by lazy { Typeface.createFromAsset(context.assets, MATERIAL_COMMUNITY_FONT) }
   private val cameraEventHandler = Handler(Looper.getMainLooper())
+  private val armRouteDrag = Runnable {
+    val map = tomTomMap ?: return@Runnable
+    if (!routeEditingEnabled || followNavigation || routeCoordinates.size < 2) return@Runnable
+    val point = map.coordinateForPoint(Point(routeTouchX.toInt(), routeTouchY.toInt()))
+    val edge = map.coordinateForPoint(Point((routeTouchX + 32 * resources.displayMetrics.density).toInt(), routeTouchY.toInt()))
+    if (!point.isSuccess() || !edge.isSuccess()) return@Runnable
+    val coordinate = point.value()
+    val radius = distanceMeters(coordinate, edge.value()).coerceIn(5.0, 5000.0)
+    if (places.any { distanceMeters(it.coordinate, coordinate) <= radius }) return@Runnable
+    if (distanceToRouteMeters(coordinate) <= radius) routeDragStart = coordinate
+  }
   private var cameraChangeScheduled = false
   private val dispatchCameraChange = Runnable {
     cameraChangeScheduled = false
@@ -98,6 +118,7 @@ class CoffeeRiderTomTomMapView(context: ThemedReactContext) : FrameLayout(contex
     reactContext.getJSModule(RCTEventEmitter::class.java).receiveEvent(id, "topPlacePress", payload)
   }
   private val mapLongClickListener = MapLongClickListener { coordinate ->
+    if (routeDragStart != null) return@MapLongClickListener true
     val nearestPlace = places.filter { it.clusterCount == 0 }.minByOrNull { place -> distanceMeters(place.coordinate, coordinate) }
     val payload = Arguments.createMap()
     if (nearestPlace != null && distanceMeters(nearestPlace.coordinate, coordinate) <= PLACE_LONG_PRESS_RADIUS_METERS) {
@@ -190,6 +211,107 @@ class CoffeeRiderTomTomMapView(context: ThemedReactContext) : FrameLayout(contex
       }
     }
     context.addLifecycleEventListener(this)
+  }
+
+  override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+    when (event.actionMasked) {
+      MotionEvent.ACTION_DOWN -> {
+        resetRouteDrag()
+        routeTouchX = event.x
+        routeTouchY = event.y
+        if (routeEditingEnabled && !followNavigation) cameraEventHandler.postDelayed(armRouteDrag, ROUTE_DRAG_HOLD_MS)
+      }
+      MotionEvent.ACTION_MOVE -> {
+        val moved = Math.hypot((event.x - routeTouchX).toDouble(), (event.y - routeTouchY).toDouble())
+        if (routeDragStart == null && moved > ViewConfiguration.get(context).scaledTouchSlop) {
+          cameraEventHandler.removeCallbacks(armRouteDrag)
+        } else if (routeDragStart != null && moved > ViewConfiguration.get(context).scaledTouchSlop) {
+          if (!routeDragging) {
+            val cancel = MotionEvent.obtain(event)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            super.dispatchTouchEvent(cancel)
+            cancel.recycle()
+            routeDragging = true
+          }
+          updateRouteDragMarker(event.x, event.y)
+          return true
+        }
+      }
+      MotionEvent.ACTION_UP -> {
+        cameraEventHandler.removeCallbacks(armRouteDrag)
+        if (routeDragging) {
+          val start = routeDragStart
+          val end = coordinateForTouch(event.x, event.y)
+          if (start != null && end != null && routeEditingEnabled && !followNavigation) {
+            val payload = Arguments.createMap().apply {
+              putDouble("startLatitude", start.latitude)
+              putDouble("startLongitude", start.longitude)
+              putDouble("endLatitude", end.latitude)
+              putDouble("endLongitude", end.longitude)
+            }
+            reactContext.getJSModule(RCTEventEmitter::class.java).receiveEvent(id, "topRouteDrag", payload)
+          }
+          resetRouteDrag()
+          return true
+        }
+        resetRouteDrag()
+      }
+      MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+        val consumed = routeDragging
+        resetRouteDrag()
+        if (consumed) return true
+      }
+    }
+    return super.dispatchTouchEvent(event)
+  }
+
+  private fun coordinateForTouch(x: Float, y: Float): GeoPoint? {
+    val result = tomTomMap?.coordinateForPoint(Point(x.toInt(), y.toInt())) ?: return null
+    return if (result.isSuccess()) result.value() else null
+  }
+
+  private fun updateRouteDragMarker(x: Float, y: Float) {
+    val map = tomTomMap ?: return
+    val coordinate = coordinateForTouch(x, y) ?: return
+    val marker = routeDragMarker
+    if (marker != null) {
+      marker.coordinate = coordinate
+      return
+    }
+    val bitmap = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    paint.color = Color.WHITE
+    canvas.drawCircle(24f, 24f, 23f, paint)
+    paint.color = Color.rgb(255, 216, 92)
+    canvas.drawCircle(24f, 24f, 18f, paint)
+    routeDragMarker = map.addMarker(MarkerOptions(coordinate = coordinate, pinImage = ImageFactory.fromBitmap(bitmap)))
+  }
+
+  private fun resetRouteDrag() {
+    cameraEventHandler.removeCallbacks(armRouteDrag)
+    routeDragStart = null
+    routeDragging = false
+    routeDragMarker?.remove()
+    routeDragMarker = null
+  }
+
+  private fun distanceToRouteMeters(point: GeoPoint): Double {
+    val longitudeScale = 111320.0 * Math.cos(Math.toRadians(point.latitude))
+    return routeCoordinates.zipWithNext().minOfOrNull { (start, end) ->
+      val startX = (start.longitude - point.longitude) * longitudeScale
+      val startY = (start.latitude - point.latitude) * 111320.0
+      val deltaX = (end.longitude - start.longitude) * longitudeScale
+      val deltaY = (end.latitude - start.latitude) * 111320.0
+      val lengthSquared = deltaX * deltaX + deltaY * deltaY
+      val fraction = if (lengthSquared > 0) (-(startX * deltaX + startY * deltaY) / lengthSquared).coerceIn(0.0, 1.0) else 0.0
+      Math.hypot(startX + fraction * deltaX, startY + fraction * deltaY)
+    } ?: Double.POSITIVE_INFINITY
+  }
+
+  fun setRouteEditingEnabled(value: Boolean) {
+    routeEditingEnabled = value
+    if (!value) resetRouteDrag()
   }
 
   fun setCenter(latitude: Double, longitude: Double) {
@@ -357,6 +479,7 @@ class CoffeeRiderTomTomMapView(context: ThemedReactContext) : FrameLayout(contex
   fun dispose() {
     if (disposed) return
     disposed = true
+    resetRouteDrag()
     cameraEventHandler.removeCallbacks(dispatchCameraChange)
     cameraEventHandler.removeCallbacks(resumeFollow)
     reactContext.removeLifecycleEventListener(this)
@@ -556,6 +679,7 @@ class CoffeeRiderTomTomMapView(context: ThemedReactContext) : FrameLayout(contex
     private const val DEFAULT_FOLLOW_TILT = 35.0
     private const val FOLLOW_RESUME_DELAY_MS = 10_000L
     private const val CAMERA_EVENT_INTERVAL_MS = 500L
+    private const val ROUTE_DRAG_HOLD_MS = 350L
     private const val PLACE_LONG_PRESS_RADIUS_METERS = 35.0
     private const val MATERIAL_COMMUNITY_FONT = "MaterialCommunityIcons.ttf"
     private const val DEFAULT_ICON_GLYPH = 0xF0C3
@@ -614,10 +738,14 @@ class CoffeeRiderTomTomMapViewManager : SimpleViewManager<CoffeeRiderTomTomMapVi
   @ReactProp(name = "followNavigation", defaultBoolean = false)
   fun setFollowNavigation(view: CoffeeRiderTomTomMapView, value: Boolean) = view.setFollowNavigation(value)
 
+  @ReactProp(name = "routeEditingEnabled", defaultBoolean = false)
+  fun setRouteEditingEnabled(view: CoffeeRiderTomTomMapView, value: Boolean) = view.setRouteEditingEnabled(value)
+
   override fun getExportedCustomDirectEventTypeConstants() = mapOf(
     "topPlacePress" to mapOf("registrationName" to "onPlacePress"),
     "topPlaceLongPress" to mapOf("registrationName" to "onPlaceLongPress"),
     "topMapLongPress" to mapOf("registrationName" to "onMapLongPress"),
+    "topRouteDrag" to mapOf("registrationName" to "onRouteDrag"),
     "topCameraChange" to mapOf("registrationName" to "onCameraChange"),
   )
 

@@ -16,6 +16,7 @@
 		BC8B370B05B17E865203A798 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 6F57AFCD4C01B9E42C1155E8 /* PrivacyInfo.xcprivacy */; };
 		BD55D870114E4BA7BCB92467 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = 0475450EE2964F94833AE00E /* GoogleService-Info.plist */; };
 		F11748422D0307B40044C1D9 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11748412D0307B40044C1D9 /* AppDelegate.swift */; };
+		F21748422D0307B40044C1D9 /* CoffeeRiderRouteGestureView.m in Sources */ = {isa = PBXBuildFile; fileRef = F21748412D0307B40044C1D9 /* CoffeeRiderRouteGestureView.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -34,6 +35,7 @@
 		ED297162215061F000B7C4FE /* JavaScriptCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = JavaScriptCore.framework; path = System/Library/Frameworks/JavaScriptCore.framework; sourceTree = SDKROOT; };
 		F11748412D0307B40044C1D9 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppDelegate.swift; path = CoffeeRider/AppDelegate.swift; sourceTree = "<group>"; };
 		F11748442D0722820044C1D9 /* CoffeeRider-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = "CoffeeRider-Bridging-Header.h"; path = "CoffeeRider/CoffeeRider-Bridging-Header.h"; sourceTree = "<group>"; };
+		F21748412D0307B40044C1D9 /* CoffeeRiderRouteGestureView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = CoffeeRiderRouteGestureView.m; path = CoffeeRider/CoffeeRiderRouteGestureView.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -52,6 +54,7 @@
 			isa = PBXGroup;
 			children = (
 				F11748412D0307B40044C1D9 /* AppDelegate.swift */,
+				F21748412D0307B40044C1D9 /* CoffeeRiderRouteGestureView.m */,
 				F11748442D0722820044C1D9 /* CoffeeRider-Bridging-Header.h */,
 				BB2F792B24A3F905000567C9 /* Supporting */,
 				13B07FB51A68108700A75B9A /* Images.xcassets */,
@@ -377,6 +380,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				F11748422D0307B40044C1D9 /* AppDelegate.swift in Sources */,
+				F21748422D0307B40044C1D9 /* CoffeeRiderRouteGestureView.m in Sources */,
 				38A07B1F8410421DB9F39B58 /* noop-file.swift in Sources */,
 				13A0F1EE6CC058E052536C40 /* ExpoModulesProvider.swift in Sources */,
 			);
@@ -394,7 +398,7 @@
 				CODE_SIGN_ENTITLEMENTS = CoffeeRider/CoffeeRider.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 177;
+				CURRENT_PROJECT_VERSION = 178;
 				DEVELOPMENT_TEAM = U5W34H5KWD;
 				ENABLE_BITCODE = NO;
 				GCC_PREPROCESSOR_DEFINITIONS = (
@@ -407,7 +411,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.32.21;
+				MARKETING_VERSION = 2.33.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
@@ -434,7 +438,7 @@
 				CODE_SIGN_ENTITLEMENTS = CoffeeRider/CoffeeRider.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 177;
+				CURRENT_PROJECT_VERSION = 178;
 				DEVELOPMENT_TEAM = U5W34H5KWD;
 				INFOPLIST_FILE = CoffeeRider/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.1;
@@ -442,7 +446,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.32.21;
+				MARKETING_VERSION = 2.33.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",

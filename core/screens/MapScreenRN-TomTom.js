@@ -11,9 +11,11 @@ import {
 } from "@core/config/launchFlags";
 import { canUseGooglePlacesAccess } from "@core/google/googlePlacesAccess";
 import MapView, { Marker, Polyline } from "@core/map/nativeMaps";
+import RouteDragSurface from "@core/map/RouteDragSurface";
 import { useNavigationDisplayPreferences } from "@core/map/navigationDisplayPreferences";
 import { getStationaryLocationIssue, isNavigationStationary, updateStationarySample } from "@core/map/navigationStationary";
 import { getSdkRoundaboutPanel } from "@core/map/sdkRoundaboutPanel";
+import { prepareRouteWaypointInsertion } from "@core/map/routeShaping";
 import TomTomEmbeddedMap from "@core/map/tomtomEmbeddedMap";
 import { getNativeTomTomRoute, hasNativeTomTomRoute, initializeTomTomNavigation, isTomTomTesterBuild, setTomTomVoiceEnabled, simulateTomTomDetour, startTomTomNavigation, stopTomTomNavigation, subscribeTomTomNavigation } from "@core/map/tomtomNavigationSdk";
 import { debugLog } from "@core/utils/debugLog";
@@ -1486,6 +1488,7 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
 
   const [crPlaces, setCrPlaces] = useState([]);
   const [googlePois, setGooglePois] = useState([]);
+  const [isSearchingGoogle, setIsSearchingGoogle] = useState(false);
   const [sponsoredPlaceIds, setSponsoredPlaceIds] = useState(new Set()); // Track all places with active sponsorship
 
   const [draftFilters, setDraftFilters] = useState(EMPTY_FILTERS);
@@ -1543,6 +1546,8 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
 
   // Selected marker/placecard
   const [selectedPlaceId, setSelectedPlaceId] = useState(null);
+  const routeDragSelectedPlaceRef = useRef(selectedPlaceId);
+  routeDragSelectedPlaceRef.current = selectedPlaceId;
   const [loadedPlaceFromRoute, setLoadedPlaceFromRoute] = useState(null); // For places loaded via route params
 
   // Temporary “promoted” Google place (in-memory only)
@@ -1893,15 +1898,19 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
   } = useWaypoints();
   
   // Get direct access to context for waypoint manipulation
-  const { addWaypointAtStart, addWaypoint } = useContext(WaypointsContext);
+  const { addWaypointAtStart, addWaypoint, insertWaypoint } = useContext(WaypointsContext);
+  const routeDragWaypointsRef = useRef(waypoints);
+  routeDragWaypointsRef.current = waypoints;
   
   const [routingActive, setRoutingActive] = useState(false);
   const [routeDestination, setRouteDestination] = useState(null);
   const [isHomeDestination, setIsHomeDestination] = useState(false);
   const [routeClearedByUser, setRouteClearedByUser] = useState(false);
   const routeRequestId = useRef(0);
+  const routeDragPlanningRef = useRef(false);
   const activePlanningRequestRef = useRef(null);
   const [isGeneratingRoute, setIsGeneratingRoute] = useState(false);
+  const [lastMappedDestination, setLastMappedDestination] = useState(null);
   const [routeVersion, setRouteVersion] = useState(0);
   const [hidePolylines, setHidePolylines] = useState(false); // Force polylines transparent during clearing
   
@@ -2528,6 +2537,7 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
   const [lastEncodedPolyline, setLastEncodedPolyline] = useState(null);
 
   const [showSaveRouteModal, setShowSaveRouteModal] = useState(false);
+  const [showPlaceRouteActions, setShowPlaceRouteActions] = useState(false);
   const [saveRouteName, setSaveRouteName] = useState("");
   const [showRideInviteModal, setShowRideInviteModal] = useState(false);
   const [rideInviteSearch, setRideInviteSearch] = useState("");
@@ -3237,6 +3247,7 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
       return;
     }
 
+    setShowPlaceRouteActions(true);
     setSelectedPlaceId(null);
     isLoadingSavedRouteRef.current = false;
     
@@ -3284,6 +3295,7 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
       title: pendingMapPoint.name || pendingMapPoint.geocodeResult || 'Custom Location',
     };
 
+    setShowPlaceRouteActions(true);
     applyExplicitStartPoint(newPlace);
     closeAddPointMenu();
   };
@@ -3313,6 +3325,7 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
         return;
       }
 
+      setShowPlaceRouteActions(true);
       // Convert from formatPoint's lat/lng to latitude/longitude
       const placeWithCamelCase = {
         latitude: newPlace.lat,
@@ -6085,13 +6098,26 @@ function getStepCompletionThresholds(step = null) {
 
   function clearTempIfSafe() {
     // Keep the temp place if it is the current route destination (so it doesn’t vanish mid-route).
-    if (tempCrPlace && routeDestination === tempCrPlace.id) return;
+    if (tempCrPlace && (routeDestination === tempCrPlace.id || routeDestination?.id === tempCrPlace.id)) return;
     setTempCrPlace(null);
+  }
+
+  function dismissPlaceCard({ keepRoute = false } = {}) {
+    setSelectedPlaceId(null);
+    if (!keepRoute && !followUser && !activeRide) {
+      clearRoute();
+      setTempCrPlace(null);
+    } else {
+      if (keepRoute) setShowPlaceRouteActions(true);
+      clearTempIfSafe();
+    }
   }
 
   function clearRoute() {
     console.log('[clearRoute] Clearing route');
+    setShowPlaceRouteActions(false);
     lastAppliedRouteOriginRef.current = null;
+    setLastMappedDestination(null);
     sharedApproachPendingRef.current = null;
     setRouteAlternatives([]);
     setSelectedRoundTripId(null);
@@ -6219,6 +6245,7 @@ function getStepCompletionThresholds(step = null) {
   }
 
   function clearSearch() {
+    setIsSearchingGoogle(false);
     setActiveQuery("");
     setGooglePois([]);
     setSearchInput("");
@@ -6496,6 +6523,8 @@ function getStepCompletionThresholds(step = null) {
       }
 
       const runGoogleSearch = async () => {
+        if (cancelled) return;
+        setIsSearchingGoogle(true);
         try {
           const results = await doTextSearch({
             query: activeQuery,
@@ -6514,6 +6543,8 @@ function getStepCompletionThresholds(step = null) {
           console.log("[SEARCH] Google search failed:", error.message);
           setGooglePois([]);
           finishWithResults([]);
+        } finally {
+          if (!cancelled) setIsSearchingGoogle(false);
         }
       };
 
@@ -6540,7 +6571,10 @@ function getStepCompletionThresholds(step = null) {
     }
 
     run();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      setIsSearchingGoogle(false);
+    };
   }, [activeQuery, searchOrigin, canUseGooglePlacesApi, crPlaces]);
 
   useEffect(() => {
@@ -6895,22 +6929,86 @@ function getStepCompletionThresholds(step = null) {
     return searchMarkers.find(p => p.id === selectedPlaceId) || null;
   }, [selectedPlaceId, crMarkers, searchMarkers, tempCrPlace, newlyCreatedPlace, loadedPlaceFromRoute]);
 
+  const placeRouteActionsReady = !isGeneratingRoute && routeCoords.length > 1 &&
+    isSameRoutePoint(routeDestination || waypoints[waypoints.length - 1], lastMappedDestination);
+
+  useEffect(() => {
+    if (!selectedPlace || !userLocation || followUser || activeRide || !capabilities.canCreateRoutes) return;
+    if (routeCoords.length > 1 && isSameRoutePoint(selectedPlace, routeDestination) && isSameRoutePoint(selectedPlace, lastMappedDestination)) return;
+    let cancelled = false;
+    const scheduledRequestId = routeRequestId.current;
+    const timer = setTimeout(() => {
+      handleRoute(selectedPlace, { background: true, shouldPrepare: () => !cancelled && routeRequestId.current === scheduledRequestId }).catch(error => {
+        console.warn('[PlaceCard] Background route preparation failed:', error?.message || error);
+      });
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [selectedPlace?.id, Boolean(userLocation), followUser, activeRide?.rideId, capabilities.canCreateRoutes]);
 
   /* ------------------------------------------------------------ */
   /* ROUTING                                                      */
   /* ------------------------------------------------------------ */
 
-  async function handleRoute(place) {
+  async function applyRouteDrag(pressedPoint, droppedPoint) {
+    if (followUser || activeRide || followUserStateRef.current || activeRideRef.current || routeDragSelectedPlaceRef.current || routeDragPlanningRef.current || isGeneratingRoute) return;
+    if (!requireAdvancedRoutingAccess('add waypoints and multi-stop routes')) return;
+    const insertion = prepareRouteWaypointInsertion({
+      route: routeCoords,
+      waypoints,
+      pressedPoint,
+      droppedPoint,
+      hasDestination: Boolean(routeDestination),
+      maximumDistanceMeters: Infinity,
+    });
+    if (!insertion) {
+      Alert.alert('Unable to edit route', 'Choose a clear section of the route and try again.');
+      return;
+    }
+
+    routeDragPlanningRef.current = true;
+    const previousRequestId = routeRequestId.current;
+    try {
+      const routeLimit = await enforceDailyRoutePlanLimit();
+      if (!routeLimit || routeRequestId.current !== previousRequestId || followUserStateRef.current || activeRideRef.current || routeDragSelectedPlaceRef.current || routeDragWaypointsRef.current !== waypoints) return;
+      const requestId = ++routeRequestId.current;
+      const shouldApply = () => routeRequestId.current === requestId && !followUserStateRef.current && !activeRideRef.current && !routeDragSelectedPlaceRef.current && routeDragWaypointsRef.current === waypoints;
+      const mapped = await buildRoute({
+        requestId,
+        waypointsOverride: insertion.waypoints,
+        destinationOverride: routeDestination,
+        skipCameraFit: true,
+        shouldApply,
+      });
+      if (!mapped || !shouldApply()) return;
+      skipNextRebuildRef.current = true;
+      insertWaypoint(insertion.waypoint, insertion.index);
+      setShowPlaceRouteActions(true);
+    } catch (error) {
+      console.warn('[RouteDrag] Unable to update route:', error?.message || error);
+      Alert.alert('Unable to edit route', 'The route could not be updated. Please try again.');
+    } finally {
+      routeDragPlanningRef.current = false;
+    }
+  }
+
+  async function handleRoute(place, { background = false, shouldPrepare = () => true, showRouteActions = false } = {}) {
     if (!capabilities.canCreateRoutes) {
       showProUpgradeMessage('create routes');
       return;
     }
 
     const routeLimit = await enforceDailyRoutePlanLimit();
-    if (!routeLimit) {
+    if (!routeLimit || !shouldPrepare()) {
       return;
     }
 
+    if (showRouteActions) {
+      setShowPlaceRouteActions(true);
+      setSelectedPlaceId(null);
+    }
     routeRequestId.current += 1;
     const requestId = routeRequestId.current;
 
@@ -6921,25 +7019,27 @@ function getStepCompletionThresholds(step = null) {
     const structure = determineRouteAction(place, {
       currentStart: manualStartPoint,
       currentWaypoints: waypoints || [],
-      currentDestination: routeDestination,
+      currentDestination: background ? null : routeDestination,
       currentUserLocation: userLocation,
       isExplicitStart: false,
       isExplicitDestination: true,
     });
 
     // Update UI state for persistence
+    if (background) skipNextRebuildRef.current = true;
     updateRouteUIState(structure);
     
     // Fit the newly chosen route immediately, even when it replaces an
     // existing polyline (background location rebuilds must not re-fit).
-    routeFittedRef.current = false;
+    if (!background) routeFittedRef.current = false;
 
     // Build route with explicit structure (don't rely on state being updated)
     console.log('[handleRoute] Building with explicit structure');
     const routeMapped = await buildRoute({ 
       waypointsOverride: structure.waypoints,
       destinationOverride: structure.destination,
-      requestId 
+      requestId,
+      skipCameraFit: background,
     });
   }
 
@@ -7074,6 +7174,7 @@ function getStepCompletionThresholds(step = null) {
     skipFitToView = false, // Don't auto-center when in Follow Me mode
     skipCameraFit = false, // Background rebuilds: update the polyline without moving the camera
     vehicleHeading = null, // User's current heading in degrees (0-359), used for rerouting
+    shouldApply = null,
   } = {}) {
     if (!origin) {
       console.log("[mapRoute] No origin provided");
@@ -7191,6 +7292,7 @@ function getStepCompletionThresholds(step = null) {
       console.log("[mapRoute] Request ID mismatch - expected:", routeRequestId.current, "got:", requestId, "- discarding stale result");
       return false;
     }
+    if (shouldApply && !shouldApply()) return false;
 
     if (!result?.polyline) {
       console.log("[mapRoute] No polyline in result");
@@ -7214,6 +7316,7 @@ function getStepCompletionThresholds(step = null) {
       });
       return false;
     }
+    setLastMappedDestination(finalDestination);
     lastAppliedRouteOriginRef.current = {
       ...startCoord,
       accuracy: Number.isFinite(origin?.accuracy) ? origin.accuracy : null,
@@ -7321,6 +7424,7 @@ function getStepCompletionThresholds(step = null) {
     setHidePolylines(false);
     setManualStartPoint(start);
     setRouteDestination(destination);
+    setLastMappedDestination(destination);
     setRouteClearedByUser(false);
     setRoutingActive(true);
     setHasArrivedAtDestination(false);
@@ -7387,6 +7491,8 @@ function getStepCompletionThresholds(step = null) {
       alternatives[0] = await prepareRoundTripAlternative(alternatives[0]);
       if (requestId !== routeRequestId.current) return;
       applyRoundTripAlternative(alternatives[0], routeSettings);
+      setShowPlaceRouteActions(true);
+      setSelectedPlaceId(null);
       setRouteAlternatives(alternatives);
       setRoundTripStart(null);
       if (errors.length) Alert.alert('Round trip', `Only ${routes.length} of 3 routes could be planned. Try another location or distance for more options.`);
@@ -7426,6 +7532,7 @@ function getStepCompletionThresholds(step = null) {
   }
 
   async function selectTomTomAlternative(alternative) {
+    if (routeDragPlanningRef.current) return;
     if (alternative?.roundTrip) {
       if (alternative.id === selectedRoundTripId || isSelectingAlternative) return;
       setIsSelectingAlternative(true);
@@ -7487,6 +7594,7 @@ function getStepCompletionThresholds(step = null) {
     waypointsOverride = null,
     startOverride = null,
     skipCameraFit = false,
+    shouldApply = null,
   } = {}) {
     const finalRequestId = requestId || routeRequestId.current;
     
@@ -7516,8 +7624,7 @@ function getStepCompletionThresholds(step = null) {
       return false;
     }
 
-    // Track what we're using for comparison
-    if (userLocation) {
+    const updateBuildTracking = () => {
       const startCoord = normalizeCoord(effectiveStart || userLocation);
       lastRouteBuildLocationRef.current = startCoord;
       lastRouteTypeRef.current = userRouteType;
@@ -7529,7 +7636,8 @@ function getStepCompletionThresholds(step = null) {
       });
       lastWaypoints.current = effectiveWaypoints;
       lastManualStartPointRef.current = effectiveStart;
-    }
+    };
+    if (!shouldApply) updateBuildTracking();
 
     // During Follow Me / joined rides, route from current location and keep the
     // original chosen start point as waypoint[0]. In planning mode, avoid duplicating
@@ -7593,7 +7701,9 @@ function getStepCompletionThresholds(step = null) {
       requestId: finalRequestId,
       skipFitToView: skipFit,
       skipCameraFit,
+      shouldApply,
     });
+    if (mapped && shouldApply) updateBuildTracking();
 
     // Count user planning reroutes (including waypoint updates) once per distinct
     // route shape, while avoiding Follow Me / active-ride background reroutes.
@@ -7769,6 +7879,7 @@ function getStepCompletionThresholds(step = null) {
       setRouteCoordsWithFlush(decoded, {
         distance: routeDistance,
       });
+      setLastMappedDestination(normalizeCoord(route.destination || savedWaypoints[savedWaypoints.length - 1]));
 
       const savedSteps = Array.isArray(route.tomtomSteps)
         ? route.tomtomSteps
@@ -7853,6 +7964,7 @@ function getStepCompletionThresholds(step = null) {
         latitude: decoded[decoded.length - 1]?.latitude || 0,
         longitude: decoded[decoded.length - 1]?.longitude || 0,
       };
+      setLastMappedDestination(normalizeCoord(destPoint));
 
       // Set title to show this is a completed ride
       setRouteDestination({
@@ -8806,9 +8918,17 @@ function getStepCompletionThresholds(step = null) {
             routeCoordinates={hidePolylines ? [] : routeCoords}
             traveledRouteCoordinates={hidePolylines || !followUser ? [] : tomTomTravelledCoordinates}
             routeColor={getRouteStyle(userTravelMode, theme, isNavigationMode).mainColor}
-            fitRoute={!isNavigationMode}
+            fitRoute={!isNavigationMode && !selectedPlace}
             fitRequestId={routeFitRequestId}
             followNavigation={followUser && !hasArrivedAtDestination}
+            routeEditingEnabled={!followUser && !activeRide && !selectedPlace && !hidePolylines && !isGeneratingRoute && routeCoords.length > 1}
+            onRouteDrag={(event) => {
+              const { startLatitude, startLongitude, endLatitude, endLongitude } = event.nativeEvent || {};
+              applyRouteDrag(
+                { latitude: startLatitude, longitude: startLongitude },
+                { latitude: endLatitude, longitude: endLongitude },
+              );
+            }}
             onPlacePress={(event) => {
               const placeId = event.nativeEvent?.placeId;
               if (placeId) setSelectedPlaceId(placeId);
@@ -8837,6 +8957,18 @@ function getStepCompletionThresholds(step = null) {
             onCameraChange={(event) => handleRegionChangeComplete(event.nativeEvent)}
           />
         ) : (
+        <RouteDragSurface
+          style={StyleSheet.absoluteFill}
+          routeCoordinates={routeCoords}
+          routeEditingEnabled={!followUser && !activeRide && !selectedPlace && !hidePolylines && !isGeneratingRoute && routeCoords.length > 1}
+          onRouteDrag={(event) => {
+            const { startLatitude, startLongitude, endLatitude, endLongitude } = event.nativeEvent || {};
+            applyRouteDrag(
+              { latitude: startLatitude, longitude: startLongitude },
+              { latitude: endLatitude, longitude: endLongitude },
+            );
+          }}
+        >
         <MapView
           ref={mapRef}
           key={mapKey}
@@ -9065,6 +9197,7 @@ function getStepCompletionThresholds(step = null) {
               />
 
         </MapView>
+        </RouteDragSurface>
         )
       ) : (
         <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: theme.colors.primaryDark }}>
@@ -9436,6 +9569,13 @@ function getStepCompletionThresholds(step = null) {
         </View>
       )}
       
+      {isSearchingGoogle && (
+        <View style={[styles.routeGeneratingIndicator, { top: insets.top + 76 }]} pointerEvents="none" accessibilityRole="progressbar" accessibilityLabel="Searching Google">
+          <ActivityIndicator size="small" color="#ffd85c" />
+          <Text style={styles.routeGeneratingText}>Searching Google...</Text>
+        </View>
+      )}
+
       {searchNotice && (
         <View style={styles.noticeBox}>
           <Text style={styles.noticeTitle}>{searchNotice.title}</Text>
@@ -9594,7 +9734,7 @@ function getStepCompletionThresholds(step = null) {
         />
       )}
 
-      {hasRouteIntent && !followUser && !activeRide && canSaveRoute && (
+      {hasRouteIntent && !selectedPlace && !followUser && !activeRide && !showPlaceRouteActions && canSaveRoute && (
         <TouchableOpacity
           style={[styles.saveRouteButton, { bottom: saveButtonBottom }]}
           onPress={() => setShowSaveRouteModal(true)}
@@ -9608,7 +9748,7 @@ function getStepCompletionThresholds(step = null) {
         </TouchableOpacity>
       )}
 
-      {routeCoords.length >= 2 && routeMeta && !followUser && !activeRide && capabilities.canSaveRoutes && capabilities.canShareRoutes && (
+      {routeCoords.length >= 2 && routeMeta && !selectedPlace && !followUser && !activeRide && !showPlaceRouteActions && capabilities.canSaveRoutes && capabilities.canShareRoutes && (
         <TouchableOpacity
           style={[styles.inviteRideButton, { bottom: saveButtonBottom }]}
           onPress={openRideInviteModal}
@@ -9621,7 +9761,24 @@ function getStepCompletionThresholds(step = null) {
         </TouchableOpacity>
       )}
 
-      {routeAlternatives.length > 1 && hasRouteIntent && !followUser && !activeRide && (
+      {showPlaceRouteActions && hasRouteIntent && !selectedPlace && !followUser && !activeRide && routeCoords.length > 1 && (
+        <View style={[styles.placeRouteActions, { bottom: insets.bottom + 64 }]}>
+          <TouchableOpacity style={[styles.placeRouteAction, (!canSaveRoute || !placeRouteActionsReady) && styles.placeRouteActionDisabled]} onPress={() => setShowSaveRouteModal(true)} disabled={!canSaveRoute || !placeRouteActionsReady} accessibilityRole="button" accessibilityLabel="Save route" accessibilityState={{ disabled: !canSaveRoute || !placeRouteActionsReady }}>
+            <MaterialCommunityIcons name="content-save-outline" size={20} color={theme.colors.text} />
+            <Text style={styles.placeRouteActionText} numberOfLines={1} adjustsFontSizeToFit>Save</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.placeRouteAction, (!user?.uid || !routeMeta || !capabilities.canSaveRoutes || !capabilities.canShareRoutes || isStartingActiveRide || !placeRouteActionsReady) && styles.placeRouteActionDisabled]} onPress={openRideInviteModal} disabled={!user?.uid || !routeMeta || !capabilities.canSaveRoutes || !capabilities.canShareRoutes || isStartingActiveRide || !placeRouteActionsReady} accessibilityRole="button" accessibilityLabel="Invite To Ride" accessibilityState={{ disabled: !user?.uid || !routeMeta || !capabilities.canSaveRoutes || !capabilities.canShareRoutes || isStartingActiveRide || !placeRouteActionsReady }}>
+            <MaterialCommunityIcons name="account-multiple-plus" size={20} color={theme.colors.text} />
+            <Text style={styles.placeRouteActionText} numberOfLines={1} adjustsFontSizeToFit>Invite To Ride</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.placeRouteAction, (!capabilities.canNavigate || !placeRouteActionsReady) && styles.placeRouteActionDisabled]} onPress={toggleFollowMe} disabled={!capabilities.canNavigate || !placeRouteActionsReady} accessibilityRole="button" accessibilityLabel="Start Ride" accessibilityState={{ disabled: !capabilities.canNavigate || !placeRouteActionsReady }}>
+            <MaterialCommunityIcons name="navigation" size={20} color={theme.colors.text} />
+            <Text style={styles.placeRouteActionText} numberOfLines={1} adjustsFontSizeToFit>Start Ride</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {routeAlternatives.length > 1 && hasRouteIntent && !selectedPlace && !followUser && !activeRide && (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -9640,9 +9797,9 @@ function getStepCompletionThresholds(step = null) {
               <Pressable
                 key={alternative.id || alternative.nativeRouteId}
                 accessibilityRole="button"
-                accessibilityState={{ selected, disabled: isSelectingAlternative }}
+                accessibilityState={{ selected, disabled: isSelectingAlternative || isGeneratingRoute }}
                 accessibilityLabel={`${alternative.label}, ${distance}, ${minutes}${selected ? ', selected' : ''}`}
-                disabled={isSelectingAlternative}
+                disabled={isSelectingAlternative || isGeneratingRoute}
                 onPress={() => selectTomTomAlternative(alternative)}
                 style={{
                   minWidth: 132,
@@ -9652,7 +9809,7 @@ function getStepCompletionThresholds(step = null) {
                   borderWidth: 1,
                   borderColor: selected ? theme.colors.accentMid : theme.colors.inputBorder,
                   backgroundColor: selected ? theme.colors.primaryDark : theme.colors.surface,
-                  opacity: isSelectingAlternative ? 0.7 : 1,
+                  opacity: isSelectingAlternative || isGeneratingRoute ? 0.7 : 1,
                   elevation: 6,
                 }}
               >
@@ -9700,6 +9857,12 @@ function getStepCompletionThresholds(step = null) {
           isLandscape={isLandscape}
           isVisited={visitedPlaceIds.has(selectedPlace?.id)}
           onMarkVisited={markVisited}
+          showRideActions={!followUser && !activeRide}
+          routeReady={!isGeneratingRoute && routeCoords.length > 1 && isSameRoutePoint(selectedPlace, routeDestination) && isSameRoutePoint(selectedPlace, lastMappedDestination)}
+          canInviteRide={Boolean(user?.uid && routeMeta && capabilities.canSaveRoutes && capabilities.canShareRoutes && !isStartingActiveRide)}
+          canStartRide={capabilities.canNavigate === true}
+          onInviteRide={openRideInviteModal}
+          onStartRide={toggleFollowMe}
           onRoute={(placeArg) => {
             // If somehow a Google place slips through, promote it before routing so it behaves like CR
             if (placeArg?.source === "google") {
@@ -9734,10 +9897,8 @@ function getStepCompletionThresholds(step = null) {
             setShowMarkerMenu(true);
           }}
           onClearRoute={clearRoute}
-          onClose={() => {
-            setSelectedPlaceId(null);
-            clearTempIfSafe();
-          }}
+          onClose={dismissPlaceCard}
+          onKeepRoute={() => dismissPlaceCard({ keepRoute: true })}
           onNavigate={handleNavigate}
           onPlaceCreated={(newPlace) => {
             // Show feedback
@@ -9767,12 +9928,37 @@ function getStepCompletionThresholds(step = null) {
         <View style={styles.pointMenuOverlay}>
           <View style={styles.pointMenu}>
             <Pressable
+              onPress={() => {
+                closeMarkerMenu();
+                if (pendingMarker) {
+                  handleRoute(pendingMarker, { showRouteActions: true });
+                }
+              }}
+              style={({ pressed }) => [
+                styles.pointMenuItem,
+                pressed && { backgroundColor: theme.colors.primaryDark },
+              ]}
+            >
+              <MaterialCommunityIcons
+                name="flag-checkered"
+                size={26}
+                color={theme.colors.accentMid}
+                style={{ marginRight: 12 }}
+              />
+              <Text style={styles.pointMenuText}>Add as destination</Text>
+            </Pressable>
+
+            <Pressable
               onPress={async () => {
                 closeMarkerMenu();
                 if (!requireAdvancedRoutingAccess('add waypoints and multi-stop routes')) {
                   return;
                 }
-                if (pendingMarker) addFromPlace(pendingMarker);
+                if (pendingMarker) {
+                  setShowPlaceRouteActions(true);
+                  setSelectedPlaceId(null);
+                  addFromPlace(pendingMarker);
+                }
               }}
               style={({ pressed }) => [
                 styles.pointMenuItem,
@@ -9785,13 +9971,15 @@ function getStepCompletionThresholds(step = null) {
                 color={theme.colors.accentMid}
                 style={{ marginRight: 12 }}
               />
-              <Text style={styles.pointMenuText}>Add waypoint</Text>
+              <Text style={styles.pointMenuText}>Add as waypoint</Text>
             </Pressable>
 
             <Pressable
               onPress={() => {
                 closeMarkerMenu();
                 if (pendingMarker) {
+                  setShowPlaceRouteActions(true);
+                  setSelectedPlaceId(null);
                   applyExplicitStartPoint({
                     latitude: pendingMarker.latitude,
                     longitude: pendingMarker.longitude,
@@ -9813,31 +10001,10 @@ function getStepCompletionThresholds(step = null) {
               <Text style={styles.pointMenuText}>Add as start point</Text>
             </Pressable>
 
-            <Pressable
-              onPress={() => {
-                closeMarkerMenu();
-                if (pendingMarker) {
-                  handleRoute(pendingMarker);
-                }
-              }}
-              style={({ pressed }) => [
-                styles.pointMenuItem,
-                pressed && { backgroundColor: theme.colors.primaryDark },
-              ]}
-            >
-              <MaterialCommunityIcons
-                name="flag-checkered"
-                size={26}
-                color={theme.colors.accentMid}
-                style={{ marginRight: 12 }}
-              />
-              <Text style={styles.pointMenuText}>Add as destination</Text>
-            </Pressable>
-
             {userTravelMode === 'motorcycle' && !followUser && !activeRide && (
               <Pressable accessibilityRole="button" onPress={() => openRoundTripOptions(pendingMarker)} style={styles.pointMenuItem}>
                 <MaterialCommunityIcons name="map-marker-path" size={26} color={theme.colors.accentMid} style={{ marginRight: 12 }} />
-                <Text style={styles.pointMenuText}>Create Round Trip</Text>
+                <Text style={styles.pointMenuText}>Create round trip</Text>
               </Pressable>
             )}
             <Pressable
@@ -9856,12 +10023,64 @@ function getStepCompletionThresholds(step = null) {
       <Modal visible={showAddPointMenu} transparent animationType="fade" onDismiss={showPendingRoundTripOptions}>
         <View style={styles.pointMenuOverlay}>
           <View style={styles.pointMenu}>
-            {/* Show "Add new place here" if no route and user can create places */}
+            <Pressable
+              onPress={handleSetDestination}
+              style={({ pressed }) => [
+                styles.pointMenuItem,
+                pressed && { backgroundColor: theme.colors.primaryDark },
+              ]}
+            >
+              <MaterialCommunityIcons
+                name="flag-checkered"
+                size={26}
+                color={theme.colors.accentMid}
+                style={{ marginRight: 12 }}
+              />
+              <Text style={styles.pointMenuText}>Add as destination</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={handleAddWaypoint}
+              style={({ pressed }) => [
+                styles.pointMenuItem,
+                pressed && { backgroundColor: theme.colors.primaryDark },
+              ]}
+            >
+              <MaterialCommunityIcons
+                name="map-marker-plus"
+                size={26}
+                color={theme.colors.accentMid}
+                style={{ marginRight: 12 }}
+              />
+              <Text style={styles.pointMenuText}>Add as waypoint</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={handleSetStart}
+              style={({ pressed }) => [
+                styles.pointMenuItem,
+                pressed && { backgroundColor: theme.colors.primaryDark },
+              ]}
+            >
+              <MaterialCommunityIcons
+                name="flag-triangle"
+                size={26}
+                color={theme.colors.accentMid}
+                style={{ marginRight: 12 }}
+              />
+              <Text style={styles.pointMenuText}>Add as start point</Text>
+            </Pressable>
+
+            {userTravelMode === 'motorcycle' && !followUser && !activeRide && (
+              <Pressable accessibilityRole="button" onPress={() => openRoundTripOptions(pendingMapPoint)} style={styles.pointMenuItem}>
+                <MaterialCommunityIcons name="map-marker-path" size={26} color={theme.colors.accentMid} style={{ marginRight: 12 }} />
+                <Text style={styles.pointMenuText}>Create round trip</Text>
+              </Pressable>
+            )}
             {!routeCoords.length && capabilities.canCreateCrPlaces && (
               <Pressable
                 onPress={() => {
                   closeAddPointMenu();
-                  // Create a new place object with pending location
                   const newPlace = {
                     id: `new-${Date.now()}`,
                     latitude: pendingMapPoint?.latitude,
@@ -9885,61 +10104,6 @@ function getStepCompletionThresholds(step = null) {
                   style={{ marginRight: 12 }}
                 />
                 <Text style={styles.pointMenuText}>Add new place here</Text>
-              </Pressable>
-            )}
-
-            <Pressable
-              onPress={handleAddWaypoint}
-              style={({ pressed }) => [
-                styles.pointMenuItem,
-                pressed && { backgroundColor: theme.colors.primaryDark },
-              ]}
-            >
-              <MaterialCommunityIcons
-                name="map-marker-plus"
-                size={26}
-                color={theme.colors.accentMid}
-                style={{ marginRight: 12 }}
-              />
-              <Text style={styles.pointMenuText}>Add waypoint</Text>
-            </Pressable>
-
-            <Pressable
-              onPress={handleSetStart}
-              style={({ pressed }) => [
-                styles.pointMenuItem,
-                pressed && { backgroundColor: theme.colors.primaryDark },
-              ]}
-            >
-              <MaterialCommunityIcons
-                name="flag-triangle"
-                size={26}
-                color={theme.colors.accentMid}
-                style={{ marginRight: 12 }}
-              />
-              <Text style={styles.pointMenuText}>Add as start point</Text>
-            </Pressable>
-
-            <Pressable
-              onPress={handleSetDestination}
-              style={({ pressed }) => [
-                styles.pointMenuItem,
-                pressed && { backgroundColor: theme.colors.primaryDark },
-              ]}
-            >
-              <MaterialCommunityIcons
-                name="flag-checkered"
-                size={26}
-                color={theme.colors.accentMid}
-                style={{ marginRight: 12 }}
-              />
-              <Text style={styles.pointMenuText}>Add as destination</Text>
-            </Pressable>
-
-            {userTravelMode === 'motorcycle' && !followUser && !activeRide && (
-              <Pressable accessibilityRole="button" onPress={() => openRoundTripOptions(pendingMapPoint)} style={styles.pointMenuItem}>
-                <MaterialCommunityIcons name="map-marker-path" size={26} color={theme.colors.accentMid} style={{ marginRight: 12 }} />
-                <Text style={styles.pointMenuText}>Create Round Trip</Text>
               </Pressable>
             )}
             <Pressable
@@ -11169,6 +11333,43 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.accentMid,
     elevation: 6,
     zIndex: 2500,
+  },
+
+  placeRouteActions: {
+    position: "absolute",
+    left: 10,
+    right: 10,
+    flexDirection: "row",
+    gap: 8,
+    zIndex: 2500,
+  },
+
+  placeRouteAction: {
+    flex: 1,
+    minHeight: 48,
+    paddingHorizontal: 10,
+    paddingVertical: 12,
+    borderRadius: 24,
+    backgroundColor: theme.colors.primaryLight,
+    borderWidth: 1,
+    borderColor: theme.colors.tabBarInactive,
+    flexDirection: "row",
+    gap: 6,
+    alignItems: "center",
+    justifyContent: "center",
+    elevation: 6,
+  },
+
+  placeRouteActionDisabled: {
+    opacity: 0.5,
+  },
+
+  placeRouteActionText: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: theme.colors.text,
+    textAlign: "center",
+    flexShrink: 1,
   },
 
   inviteRideButton: {
