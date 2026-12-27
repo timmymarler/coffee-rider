@@ -50,7 +50,6 @@ const createDragHandler = new Function('state', 'prepareRouteWaypointInsertion',
 	const enforceDailyRoutePlanLimit = async () => state.limitAllowed;
 	const buildRoute = async options => { state.options = options; return state.build(options); };
 	const insertWaypoint = (waypoint, index) => { state.inserted = { waypoint, index }; };
-	const setShowPlaceRouteActions = value => { state.showActions = value; };
 	const Alert = { alert: () => { state.alerts++; } }, console = { warn() {} };
 	${dragSource.replace(/\n\n  async function handleRoute$/, '')}
 	return applyRouteDrag;
@@ -62,7 +61,6 @@ const success = makeDragState();
 await createDragHandler(success, prepareRouteWaypointInsertion)(dragStart, dragEnd);
 assert.equal(success.inserted.index, 1, 'Successful plans insert at the selected segment');
 assert.equal(success.options.waypointsOverride.length, 3);
-assert.equal(success.showActions, true);
 const failed = makeDragState();
 failed.build = async () => false;
 await createDragHandler(failed, prepareRouteWaypointInsertion)(dragStart, dragEnd);

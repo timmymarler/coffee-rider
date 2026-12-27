@@ -166,11 +166,15 @@ export default function PlaceCard({
   routeReady = false,
   canInviteRide = false,
   canStartRide = false,
+  canAddStop = false,
+  canSaveRoute = false,
+  onAddStop = null,
+  onSaveRoute = null,
   onInviteRide = null,
   onStartRide = null,
 }) {
   const insets = useSafeAreaInsets();
-  const { height: windowHeight } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const resolvePlaceLabel = (value) => {
     if (typeof value?.title === "string" && value.title.trim()) return value.title.trim();
     if (typeof value?.name === "string" && value.name.trim()) return value.name.trim();
@@ -1997,17 +2001,21 @@ export default function PlaceCard({
     </KeyboardAvoidingView>
     {showRideActions && canPreviewSingleRoute && (
       <View style={[styles.floatingActions, { bottom: insets.bottom + 64 }]}>
-        <TouchableOpacity style={[styles.floatingActionButton, !routeReady && styles.disabledActionButton]} onPress={onKeepRoute} disabled={!routeReady} accessibilityRole="button" accessibilityLabel="Show Route" accessibilityState={{ disabled: !routeReady }}>
-          <MaterialCommunityIcons name="map-marker-path" size={20} color={theme.colors.text} />
-          <Text style={styles.floatingActionText} numberOfLines={1} adjustsFontSizeToFit>Show Route</Text>
+        <TouchableOpacity style={[styles.floatingActionButton, windowWidth < 500 && styles.compactFloatingActionButton, (!routeReady || !canAddStop) && styles.disabledActionButton]} onPress={() => onAddStop?.(safePlace)} disabled={!routeReady || !canAddStop} accessibilityRole="button" accessibilityLabel="Add Stop" accessibilityState={{ disabled: !routeReady || !canAddStop }}>
+          <MaterialCommunityIcons name="map-marker-plus-outline" size={20} color={theme.colors.text} />
+          <Text style={[styles.floatingActionText, windowWidth < 500 && styles.compactFloatingActionText]} numberOfLines={2} adjustsFontSizeToFit>Add Stop</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={[styles.floatingActionButton, (!routeReady || !canInviteRide) && styles.disabledActionButton]} onPress={() => { onKeepRoute(); onInviteRide?.(); }} disabled={!routeReady || !canInviteRide} accessibilityRole="button" accessibilityLabel="Invite To Ride" accessibilityState={{ disabled: !routeReady || !canInviteRide }}>
+        <TouchableOpacity style={[styles.floatingActionButton, windowWidth < 500 && styles.compactFloatingActionButton, (!routeReady || !canSaveRoute) && styles.disabledActionButton]} onPress={() => { onKeepRoute(); onSaveRoute?.(); }} disabled={!routeReady || !canSaveRoute} accessibilityRole="button" accessibilityLabel="Save route" accessibilityState={{ disabled: !routeReady || !canSaveRoute }}>
+          <MaterialCommunityIcons name="content-save-outline" size={20} color={theme.colors.text} />
+          <Text style={[styles.floatingActionText, windowWidth < 500 && styles.compactFloatingActionText]} numberOfLines={2} adjustsFontSizeToFit>Save</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={[styles.floatingActionButton, windowWidth < 500 && styles.compactFloatingActionButton, (!routeReady || !canInviteRide) && styles.disabledActionButton]} onPress={() => { onKeepRoute(); onInviteRide?.(); }} disabled={!routeReady || !canInviteRide} accessibilityRole="button" accessibilityLabel="Invite To Ride" accessibilityState={{ disabled: !routeReady || !canInviteRide }}>
           <MaterialCommunityIcons name="account-multiple-plus" size={20} color={theme.colors.text} />
-          <Text style={styles.floatingActionText} numberOfLines={1} adjustsFontSizeToFit>Invite To Ride</Text>
+          <Text style={[styles.floatingActionText, windowWidth < 500 && styles.compactFloatingActionText]} numberOfLines={2} adjustsFontSizeToFit>Invite To Ride</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={[styles.floatingActionButton, (!routeReady || !canStartRide) && styles.disabledActionButton]} onPress={() => { onKeepRoute(); onStartRide?.(); }} disabled={!routeReady || !canStartRide} accessibilityRole="button" accessibilityLabel="Start Ride" accessibilityState={{ disabled: !routeReady || !canStartRide }}>
+        <TouchableOpacity style={[styles.floatingActionButton, windowWidth < 500 && styles.compactFloatingActionButton, (!routeReady || !canStartRide) && styles.disabledActionButton]} onPress={() => { onKeepRoute(); onStartRide?.(); }} disabled={!routeReady || !canStartRide} accessibilityRole="button" accessibilityLabel="Start Ride" accessibilityState={{ disabled: !routeReady || !canStartRide }}>
           <MaterialCommunityIcons name="navigation" size={20} color={theme.colors.text} />
-          <Text style={styles.floatingActionText} numberOfLines={1} adjustsFontSizeToFit>Start Ride</Text>
+          <Text style={[styles.floatingActionText, windowWidth < 500 && styles.compactFloatingActionText]} numberOfLines={2} adjustsFontSizeToFit>Start Ride</Text>
         </TouchableOpacity>
       </View>
     )}
@@ -2027,7 +2035,7 @@ function createStyles(theme, isLandscape) {
       left: isLandscape ? 80 : 10,
       right: isLandscape ? 350 : 10,
       maxHeight: "70%",
-      backgroundColor: `${theme.colors.primaryDark}D9`,
+      backgroundColor: `${theme.colors.primaryDark}C6`,
       borderRadius: 16,
       overflow: "hidden",
       elevation: 10,
@@ -2482,6 +2490,17 @@ function createStyles(theme, isLandscape) {
       color: theme.colors.text,
       textAlign: "center",
       flexShrink: 1,
+    },
+    compactFloatingActionButton: {
+      minHeight: 64,
+      paddingHorizontal: 4,
+      paddingVertical: 6,
+      flexDirection: "column",
+      gap: 2,
+    },
+    compactFloatingActionText: {
+      fontSize: 12,
+      lineHeight: 14,
     },
     adminActionButton: {
       minHeight: 48,

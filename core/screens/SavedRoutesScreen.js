@@ -15,6 +15,7 @@ import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { useContext, useMemo, useState } from "react";
 import {
+  ActivityIndicator,
     Alert,
     FlatList,
     Modal,
@@ -875,7 +876,8 @@ export default function SavedRoutesScreen() {
   if (isLoading) {
     return (
       <CRScreen>
-        <View style={dynamicStyles.center}>
+        <View style={[dynamicStyles.center, { minHeight: 180 }]} accessible accessibilityRole="progressbar" accessibilityLabel={`Loading ${viewMode === "routes" ? "routes" : "rides"}`}>
+          <ActivityIndicator size="large" color={theme.colors.accentMid} />
           <Text style={dynamicStyles.subtle}>
             Loading {viewMode === "routes" ? "routes" : "rides"}…
           </Text>

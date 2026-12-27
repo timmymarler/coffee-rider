@@ -238,7 +238,8 @@ export default function HelpScreen() {
           />
           <Text style={styles.controlText}>
             <Text style={styles.controlLabel}>Follow Me</Text> — tapping this icon keeps the map
-            centered on you as you move. Dragging the map turns this off.
+            centred on you as you move. Tap it again to stop following. With no planned route,
+            Follow Me can record your journey for saving afterwards.
           </Text>
         </View>
         <View style={styles.controlRow}>
@@ -278,17 +279,36 @@ export default function HelpScreen() {
         <View style={styles.legendRow}>
           <SvgPin {...markerStyles.cr} size={24} />
           <Text style={styles.legendText}>
-            <Text style={styles.controlLabel}>Place Details</Text> - Tap any marker to open the Place Card. There you can see details including category, address, distance, 
-            photos  (add your own to enhance the listing), suitability, amenities and you can see the 
-            default route and load your navigation software.
+            <Text style={styles.controlLabel}>Place cards</Text> — Tap a marker to see its details,
+            photos, suitability and amenities. Eligible users can add photos or mark a Coffee Rider place as visited.
+            If no route is mapped, a route can be prepared automatically. Opening or closing another place card keeps your current route.
           </Text>
         </View>
         <View style={styles.legendRow}>
           <View style={styles.waypointPin}></View>
           <Text style={styles.legendText}>
-            <Text style={styles.controlLabel}>Waypoints and quick routing</Text> - Long press any marker to open a quick menu with Add waypoint, Add as start point, or Add as destination. Long press on the map to open the same point menu for any location (and Add new place here when available).
+            <Text style={styles.controlLabel}>Quick routing</Text> — Long press a marker or map location to add it as a destination, waypoint or start point. Motorcycle routes can also use Create round trip. The map menu may offer Add new place here when available.
           </Text>
         </View>
+        <Text style={styles.subText}>
+          <Text style={styles.controlLabel}>Route actions:</Text> When a place card is open, use Add Stop to add a different place to the current route. Save, Invite To Ride and Start Ride are available when your account and route permit them. Close the card to see Clear, Save, Invite To Ride and Start Ride on the map.
+        </Text>
+      </View>
+
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Searching for places</Text>
+        <Text style={styles.bullet}>
+          Enter part of a name or address in the search bar. Coffee Rider matches words even when entered in a different order, such as Bunyan John. A single exact match opens its place card; multiple matches are shown on the map.
+        </Text>
+        <Text style={styles.bullet}>
+          When offered, choose Search Google to look for more places. Google search is optional and available to Pro and admin accounts where the service is available. A loading indicator appears while the search runs.
+        </Text>
+        <Text style={styles.bullet}>
+          A Google result linked to an existing Coffee Rider place opens the Coffee Rider listing. Nearby businesses that cannot be confidently matched remain separate.
+        </Text>
+        <Text style={styles.bullet}>
+          Search results still respect your filters. If a place is missing, check the selected categories, amenities and visited filters, or clear the filters and search again.
+        </Text>
       </View>
 
       {/* -------------------------------------------------- */}
@@ -300,12 +320,12 @@ export default function HelpScreen() {
         <View style={styles.legendRow}>
           <SvgPin {...markerStyles.cr} size={34} />
           <Text style={styles.legendText}>
-            Coffee Rider places — added by the community and always shown on the map.
+            Coffee Rider places — community listings shown when they match the current search and filters.
           </Text>
         </View>
 
         <Text style={styles.subText}>
-          <Text style={styles.controlLabel}>Search Results:</Text> When you search for a place, Google results appear with a different marker style.
+          <Text style={styles.controlLabel}>Search results:</Text> Coffee Rider and Google places use different marker styles. Matching Coffee Rider listings take priority over linked Google results.
         </Text>
 
         <View style={styles.legendRow}>
@@ -323,37 +343,49 @@ export default function HelpScreen() {
         <Text style={styles.sectionTitle}>Route optimization</Text>
 
         <Text style={styles.subText}>
-          Choose different route types to match your riding preferences. Tap the route button on the search bar to select your preferred optimization.
+          Tap the route button on the search bar to choose a route type and road preferences. Options depend on your travel profile.
         </Text>
 
         <Text style={styles.bullet}>
-          <Text style={styles.controlLabel}>⚡ Fastest</Text> — Optimizes for travel time while keeping sensible routes. Uses all road types to get you there quickly.
+          <Text style={styles.controlLabel}>Fastest</Text> — Prioritises travel time for rider and driver routes.
         </Text>
 
         <Text style={styles.bullet}>
-          <Text style={styles.controlLabel}>🎢 Curvy</Text> — Thrilling routes with smooth curves and moderate windingness. Great for spiraling mountain passes and flowing A-roads.
+          <Text style={styles.controlLabel}>Shortest</Text> — Prioritises distance where available.
         </Text>
 
         <Text style={styles.bullet}>
-          <Text style={styles.controlLabel}>🌀 Twisty</Text> — Maximum turns and curves on interesting roads. Perfect for riders seeking the most winding path.
+          <Text style={styles.controlLabel}>Curvy</Text> — Adjust Twisty and Undulating levels to choose windingness and hilliness for rider and driver routes.
         </Text>
 
         <Text style={styles.bullet}>
-          <Text style={styles.controlLabel}>🏔️ Adventure</Text> — Hilly mountain roads with elevation changes. Ideal for exploring scenic terrain and challenging climbs.
+          <Text style={styles.controlLabel}>Quietest and Recommended</Text> — Available for walking or cycling profiles, alongside Shortest where supported.
         </Text>
 
         <Text style={styles.bullet}>
-          <Text style={styles.controlLabel}>⚙️ Custom</Text> — Design your own route by choosing your preferred level of windingness (turns) and hilliness (elevation). Select from Low, Normal, or High for each parameter.
+          <Text style={styles.controlLabel}>Avoid</Text> — Choose from the available options for motorways, toll roads, unpaved roads and ferries. Available choices depend on your travel mode.
         </Text>
 
         <Text style={[styles.subText, { marginTop: 12 }]}>
-          <Text style={styles.controlLabel}>Waypoints:</Text> Long press on any location to add waypoints. Your route will recalculate to pass through all waypoints in order while maintaining your selected route optimization.
+          <Text style={styles.controlLabel}>Waypoints:</Text> Add stops from a place card or by long pressing the map. Expand the waypoint list to reorder or remove stops. Changing stops recalculates the route.
         </Text>
 
         <Text style={[styles.subText, { marginTop: 12 }]}>
           <Text style={styles.controlLabel}>Route Information:</Text> When you create a route, the waypoints panel shows the total distance and estimated time remaining to your destination. During navigation (Follow Me active), the blue direction box at the top shows distance to the next turn and total remaining distance and time below the turn instruction.
         </Text>
       </View>
+
+      {capabilities.canAccessSavedRoutes && (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Routes and rides</Text>
+          <Text style={styles.bullet}>
+            Use the Routes tab to view saved routes or switch to recorded rides. Sort and filter routes, then select one to display it on the map.
+          </Text>
+          <Text style={styles.bullet}>
+            Use Save to keep a planned route. Depending on your access, you can share routes privately, with a group, or publicly.
+          </Text>
+        </View>
+      )}
 
       {/* -------------------------------------------------- */}
       {/* Place Categories                                   */}
@@ -435,7 +467,7 @@ export default function HelpScreen() {
 
         <View style={styles.legendRow}>
           <MaterialCommunityIcons name="wheelchair" size={22} color={theme.colors.accentMid} />
-          <Text style={styles.legendText}>Wheelchar accessible</Text>
+          <Text style={styles.legendText}>Wheelchair accessible</Text>
         </View>
 
         <View style={styles.legendRow}>
@@ -450,19 +482,19 @@ export default function HelpScreen() {
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Feature notes</Text>
 
-        {!capabilities.canAddPlaces && (
+        {!capabilities.canCreateCrPlaces && (
           <Text style={styles.legendText}>
-            • Adding new places is available to registered users.
+            • Adding places is available with eligible Pro or admin access.
           </Text>
         )}
 
         {!capabilities.canSaveRoutes && (
           <Text style={styles.legendText}>
-            • Saving routes and advanced navigation are available to Pro users.
+            • Saving routes requires an eligible account.
           </Text>
         )}
 
-        {capabilities.canAddPlaces && (
+        {capabilities.canCreateCrPlaces && (
           <Text style={styles.legendText}>
             • You can help grow Coffee Rider by adding new places.
           </Text>
@@ -489,7 +521,7 @@ export default function HelpScreen() {
           </Text>
 
           <Text style={styles.bullet}>
-            <Text style={styles.controlLabel}>Create a Group</Text> — Use the Groups tab to create a group for your riding community. Invite members by entering their email addresses.
+            <Text style={styles.controlLabel}>Create a Group</Text> — Use the Groups tab to create a group and search for people to invite.
           </Text>
 
           <Text style={styles.bullet}>
@@ -525,40 +557,37 @@ export default function HelpScreen() {
           </Text>
 
           <Text style={styles.subText}>
-            Share your live location with other riders while on a group ride. Your location is ONLY shared when you explicitly start a ride, and ONLY visible to riders on the same route in the same group.
+            Share your live ride location with other participants while you are on a group ride.
           </Text>
 
           <Text style={styles.bullet}>
-            <Text style={styles.controlLabel}>Start a Ride</Text> — In the Groups tab, select a shared route and tap "Start Ride & Share Location". This begins real-time location sharing with other active riders on this route.
+            <Text style={styles.controlLabel}>Invite To Ride</Text> — From a planned route, use Invite To Ride to choose a group or group member. The invitation includes the route and proposed start time.
           </Text>
 
           <Text style={styles.bullet}>
-            <Text style={styles.controlLabel}>Join a Ride</Text> — If a group ride is already active, open the shared route and tap "Join Ride" to appear to others. You can leave at any time.
+            <Text style={styles.controlLabel}>Join a Ride</Text> — If a group ride is already active, open the shared route and tap Join Ride to appear to others. You can leave at any time.
           </Text>
 
           <Text style={styles.bullet}>
-            <Text style={styles.controlLabel}>See Other Riders</Text> — When your ride is active, you'll see markers on the map showing other riders who are also actively riding the same route. Their locations update every 10 seconds.
+            <Text style={styles.controlLabel}>See Other Riders</Text> — During an active shared ride, the map can show other participants on that ride. Updates depend on location and network availability.
           </Text>
 
           <Text style={styles.bullet}>
-            <Text style={styles.controlLabel}>End a Ride</Text> — Tap "End Ride & Stop Sharing" to stop sharing your location. Your location stops being shared immediately.
+            <Text style={styles.controlLabel}>End a Ride</Text> — Use End Ride & Stop Sharing to end your participation and stop sending your live location.
           </Text>
 
           <Text style={[styles.subText, { marginTop: 12 }]}>
-            <Text style={styles.controlLabel}>Requirements:</Text> You must be signed in, a member of the selected group, and on a route shared to that group. Location permissions are required and should be set to "Allow while using the app".
+            <Text style={styles.controlLabel}>Requirements:</Text> You must be signed in, a member of the selected group, and on a route shared to that group. Location access is required. On iOS, background location permission is needed for navigation updates while the screen is locked.
           </Text>
 
           <Text style={[styles.subText, { marginTop: 4 }]}>
-            <Text style={styles.controlLabel}>Privacy:</Text> Location sharing only applies to group rides. Only riders on the same route in the same group can see your location. Ending your ride immediately stops all sharing.
+            <Text style={styles.controlLabel}>Privacy:</Text> Ride location sharing applies to active group rides. Ending your ride stops the app sending your live ride location.
           </Text>
 
           <Text style={[styles.subText, { marginTop: 4 }]}>
             <Text style={styles.controlLabel}>Troubleshooting:</Text> If riders are not appearing: (1) confirm the ride is active, (2) ensure you are a group member, (3) check location permissions and GPS accuracy, (4) disable battery optimization for Coffee Rider on Android, and (5) verify network connectivity.
           </Text>
 
-          <Text style={[styles.subText, { marginTop: 8, fontStyle: 'italic' }]}>
-            Privacy: Your location is never shared unless you start a ride. Only riders on the same route in the same group can see your location. Ending your ride immediately stops all location sharing.
-          </Text>
         </View>
       )}
 
@@ -571,23 +600,22 @@ export default function HelpScreen() {
             <Text style={styles.bullet}>• View Coffee Rider places on the map</Text>
             <Text style={styles.bullet}>• Search previously added Coffee Rider cafés and meeting spots</Text>
             <Text style={styles.bullet}>• View place details and ratings</Text>
-            <Text style={styles.bullet}>• See the suggested route to your destination</Text>
           </>
 
         <Text style={styles.sectionTitle}>Standard Users - What you can do</Text>
           <>
             <Text style={styles.bullet}>• Everything a guest can do</Text>
-            <Text style={styles.bullet}>• Search for new places using Google</Text>
-            <Text style={styles.bullet}>• See Routes & Navigate to places</Text>
+            <Text style={styles.bullet}>• Plan routes and navigate, subject to the free route-planning limit</Text>
             <Text style={styles.bullet}>• Add ratings and comments</Text>
           </>
 
         <Text style={styles.sectionTitle}>Pro Users - What you can do</Text>
           <>
             <Text style={styles.bullet}>• Everything a Standard user can do</Text>
-            <Text style={styles.bullet}>• Higher Google search limits</Text>
+            <Text style={styles.bullet}>• Search Google for additional places where available</Text>
             <Text style={styles.bullet}>• Save and manage routes</Text>
-            <Text style={styles.bullet}>• Multi-stop navigation</Text>
+            <Text style={styles.bullet}>• Share routes and rides with groups</Text>
+            <Text style={styles.bullet}>• Add places and photos</Text>
           </>
 
         <Text style={styles.sectionTitle}>Admin Users - What you can do</Text>
@@ -606,19 +634,14 @@ export default function HelpScreen() {
 
         {role === "guest" && (
           <Text style={styles.subText}>
-            • Guests can browse Coffee Rider places only. Searching external
-            places and navigation require a registered account.
+            • Guests can browse Coffee Rider places. Navigation requires an eligible signed-in account; Google search requires eligible Pro or admin access.
           </Text>
         )}
 
         {role !== "guest" && (
           <>
             <Text style={styles.subText}>
-              • Google place searches are limited per day to keep the service
-              fast and fair for everyone.
-            </Text>
-            <Text style={styles.subText}>
-              • During beta testing, higher limits may be temporarily applied.
+              • Available features depend on your account, subscription or trial, and region. Free route planning and Google searches have daily limits.
             </Text>
           </>
         )}
@@ -648,12 +671,9 @@ export default function HelpScreen() {
           </Text>
 
           <Text style={styles.bullet}>
-            <Text style={styles.controlLabel}>View Your Events</Text> — Check the Calendar tab to see all your upcoming events and any group events you're invited to. Tap an event to see details and who's attending.
+            <Text style={styles.controlLabel}>View Your Events</Text> — Check the Calendar tab to see upcoming events and group events you are invited to. Tap an event to see details and who is attending.
           </Text>
 
-          <Text style={styles.bullet}>
-            <Text style={styles.controlLabel}>Event Reminders</Text> — Get notified about upcoming events from your groups and personal calendar.
-          </Text>
         </View>
       )}
 

@@ -1139,40 +1139,93 @@ function getIconForCategory(category) {
 }
 
 function matchesQuery(place, query) {
-  if (!query) return false;
-  const q = query.toLowerCase();
-
-  const title = place.title?.toLowerCase() || "";
-  const address = place.address?.toLowerCase() || "";
-
-  return title.includes(q) || address.includes(q);
+  const search = normalizeForSearchMatch(query) || normalizeSearchText(query);
+  if (!search) return false;
+  const searchable = normalizeSearchText([
+    place?.title,
+    place?.name,
+    place?.address,
+    place?.formattedAddress,
+    place?.vicinity,
+  ].filter(value => typeof value === "string").join(" "));
+  const words = searchable.split(" ");
+  return search.split(" ").every(term => words.some(word => word.includes(term)));
 }
 
-const SEARCH_SMALL_WORDS = new Set(["the", "a", "an"]);
+const SEARCH_SMALL_WORDS = new Set(["the", "a", "an", "and"]);
+
+function normalizeSearchText(value) {
+  return String(value || "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/['\u2019]/g, "")
+    .replace(/&/g, " and ")
+    .replace(/[\u2000-\u206f]/g, " ")
+    .replace(/[^a-z0-9\u00c0-\uffff]+/g, " ")
+    .trim();
+}
 
 function normalizeForSearchMatch(value) {
-  return String(value || "")
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
+  return normalizeSearchText(value)
     .split(/\s+/)
     .filter((word) => word && !SEARCH_SMALL_WORDS.has(word))
     .join(" ");
 }
 
-// Exact match ignoring small words (e.g. "John Bunyan" matches "The John Bunyan")
 function isExactMatch(place, query) {
   const normalizedQuery = normalizeForSearchMatch(query);
-  const normalizedTitle = normalizeForSearchMatch(place?.title);
+  const normalizedTitle = normalizeForSearchMatch(place?.title || place?.name);
   if (!normalizedQuery || !normalizedTitle) return false;
-  return normalizedTitle === normalizedQuery || normalizedTitle.startsWith(normalizedQuery);
+  return normalizedTitle === normalizedQuery;
 }
 
-// Raw title match without normalization; a raw exact match needs no Google prompt
 function isRawExactMatch(place, query) {
-  if (!query) return false;
-  const q = query.toLowerCase();
-  const title = place.title?.toLowerCase() || "";
-  return title.startsWith(q);
+  const search = String(query || "").trim().toLowerCase();
+  const title = String(place?.title || place?.name || "").trim().toLowerCase();
+  return Boolean(search && title === search);
+}
+
+function findMatchingCoffeeRiderPlace(googlePlace, places) {
+  if (!googlePlace || !Array.isArray(places)) return null;
+  const coffeePlaces = places.filter(place => place.source === "cr");
+  const linked = googlePlace.id && coffeePlaces.find(place => place.googlePlaceId === googlePlace.id);
+  if (linked) return linked;
+  if (!Number.isFinite(googlePlace.latitude) || !Number.isFinite(googlePlace.longitude)) return null;
+
+  const categories = new Map([["cafe", "coffee"], ["coffee", "coffee"], ["restaurant", "restaurant"], ["pub", "bar"], ["bar", "bar"], ["shop", "shop"], ["hotel", "hotel"]]);
+  const nameParts = value => {
+    const words = normalizeForSearchMatch(value).split(" ").filter(Boolean);
+    return {
+      identity: words.filter(word => !categories.has(word)).sort().join(" "),
+      categories: new Set(words.filter(word => categories.has(word)).map(word => categories.get(word))),
+    };
+  };
+  const googleName = nameParts(googlePlace.title || googlePlace.name);
+  if (!googleName.identity || !googleName.identity.split(" ").some(word => word.length >= 2)) return null;
+  const matches = coffeePlaces.filter(place => {
+    if (!Number.isFinite(place.latitude) || !Number.isFinite(place.longitude)) return false;
+    const name = nameParts(place.title || place.name);
+    if (!name.identity || name.identity !== googleName.identity) return false;
+    if (name.categories.size && googleName.categories.size && ![...name.categories].some(category => googleName.categories.has(category))) return false;
+    return distanceBetween(place, googlePlace) < 40;
+  });
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function mergePlaceSearchResults(places, query, googlePlaces) {
+  const results = places.filter(place => place.source === "cr" && matchesQuery(place, query));
+  const includedCoffeePlaces = new Set(results.map(place => place.id));
+  for (const googlePlace of googlePlaces) {
+    const existing = findMatchingCoffeeRiderPlace(googlePlace, places);
+    if (!existing) {
+      results.push(googlePlace);
+    } else if (!includedCoffeePlaces.has(existing.id)) {
+      results.push(existing);
+      includedCoffeePlaces.add(existing.id);
+    }
+  }
+  return results;
 }
 
 function toggleFilter(set, value) {
@@ -1487,6 +1540,9 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
   const SAVE_BUTTON_GAP = 50; // vertical gap between save and navigate buttons
 
   const [crPlaces, setCrPlaces] = useState([]);
+  const [crPlacesLoaded, setCrPlacesLoaded] = useState(false);
+  const crPlacesRef = useRef(crPlaces);
+  crPlacesRef.current = crPlaces;
   const [googlePois, setGooglePois] = useState([]);
   const [isSearchingGoogle, setIsSearchingGoogle] = useState(false);
   const [sponsoredPlaceIds, setSponsoredPlaceIds] = useState(new Set()); // Track all places with active sponsorship
@@ -2537,7 +2593,6 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
   const [lastEncodedPolyline, setLastEncodedPolyline] = useState(null);
 
   const [showSaveRouteModal, setShowSaveRouteModal] = useState(false);
-  const [showPlaceRouteActions, setShowPlaceRouteActions] = useState(false);
   const [saveRouteName, setSaveRouteName] = useState("");
   const [showRideInviteModal, setShowRideInviteModal] = useState(false);
   const [rideInviteSearch, setRideInviteSearch] = useState("");
@@ -3247,7 +3302,6 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
       return;
     }
 
-    setShowPlaceRouteActions(true);
     setSelectedPlaceId(null);
     isLoadingSavedRouteRef.current = false;
     
@@ -3295,7 +3349,6 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
       title: pendingMapPoint.name || pendingMapPoint.geocodeResult || 'Custom Location',
     };
 
-    setShowPlaceRouteActions(true);
     applyExplicitStartPoint(newPlace);
     closeAddPointMenu();
   };
@@ -3325,7 +3378,6 @@ export default function MapScreenRN({ placeId, openPlaceCard }) {
         return;
       }
 
-      setShowPlaceRouteActions(true);
       // Convert from formatPoint's lat/lng to latitude/longitude
       const placeWithCamelCase = {
         latitude: newPlace.lat,
@@ -3865,11 +3917,13 @@ function getStepCompletionThresholds(step = null) {
       // Update crPlaces when crPlaces listener changes
 
       setCrPlaces(places);
+      setCrPlacesLoaded(true);
     }, (err) => {
       // Ignore permission errors when user is logging out
       if (err.code !== 'permission-denied') {
         console.error("[MapScreenRN] Error listening to places:", err);
       }
+      setCrPlacesLoaded(true);
     });
 
     return unsub;
@@ -6102,20 +6156,13 @@ function getStepCompletionThresholds(step = null) {
     setTempCrPlace(null);
   }
 
-  function dismissPlaceCard({ keepRoute = false } = {}) {
+  function dismissPlaceCard() {
     setSelectedPlaceId(null);
-    if (!keepRoute && !followUser && !activeRide) {
-      clearRoute();
-      setTempCrPlace(null);
-    } else {
-      if (keepRoute) setShowPlaceRouteActions(true);
-      clearTempIfSafe();
-    }
+    clearTempIfSafe();
   }
 
   function clearRoute() {
     console.log('[clearRoute] Clearing route');
-    setShowPlaceRouteActions(false);
     lastAppliedRouteOriginRef.current = null;
     setLastMappedDestination(null);
     sharedApproachPendingRef.current = null;
@@ -6249,8 +6296,6 @@ function getStepCompletionThresholds(step = null) {
     setActiveQuery("");
     setGooglePois([]);
     setSearchInput("");
-    lastSearchRef.current = "";
-
   }
 
   /* Used for Follow Me mode */
@@ -6348,7 +6393,7 @@ function getStepCompletionThresholds(step = null) {
         const places = json?.places || [];
         const mappedResults = places
           .map((p) => mapGooglePlace(p, capabilities))
-          .filter(p => p && p.latitude && p.longitude);
+          .filter(p => p && Number.isFinite(p.latitude) && Number.isFinite(p.longitude));
 
         GOOGLE_TEXT_SEARCH_CACHE.set(cacheKey, {
           createdAt: Date.now(),
@@ -6379,10 +6424,8 @@ function getStepCompletionThresholds(step = null) {
     return () => clearTimeout(timer);
   }, [postbox]);
 
-  const lastSearchRef = useRef("");
-
   useEffect(() => {
-    if (!activeQuery || !searchOrigin) return;
+    if (!activeQuery || !searchOrigin || !crPlacesLoaded) return;
 
     let cancelled = false;
     const restrictedToCrSearch = !canUseGooglePlacesApi;
@@ -6438,12 +6481,14 @@ function getStepCompletionThresholds(step = null) {
     const finishWithResults = (results) => {
       if (cancelled) return;
 
-      // --- Center map on exact match if found ---
-      let exactMatch = exactCrMatch || null;
-
-      if (!exactMatch && results.length) {
-        exactMatch = results.find((p) => isExactMatch(p, activeQuery));
-      }
+      const mergedResults = mergePlaceSearchResults(crPlacesRef.current, activeQuery, results);
+      const exactMatches = mergedResults.filter((place) => isExactMatch(place, activeQuery));
+      const exactGoogleMatches = results.filter((place) => isExactMatch(place, activeQuery));
+      const exactMatch = mergedResults.length === 1 && exactMatches.length === 1
+        ? exactMatches[0]
+        : exactMatches.length === 0 && mergedResults.length === 1 && exactGoogleMatches.length === 1
+          ? mergedResults[0]
+          : null;
 
       if (exactMatch && (useTomTomMap || mapRef.current)) {
         if (exactMatch.source === "cr" || exactMatch.source === "google") {
@@ -6473,7 +6518,7 @@ function getStepCompletionThresholds(step = null) {
       }
 
       // No exact match: zoom out to show all near matches without opening a card.
-      focusSearchResultsOnMap([...crSearchResults, ...results]);
+      focusSearchResultsOnMap(mergedResults);
 
       return false;
     };
@@ -6489,10 +6534,6 @@ function getStepCompletionThresholds(step = null) {
     } else {
       setSearchNotice(null);
     }
-
-    // Prevent duplicate searches
-    if (lastSearchRef.current === activeQuery) return;
-    lastSearchRef.current = activeQuery;
 
     trackUsageEventSafe("search", "search_query", {
       cooldownMs: 800,
@@ -6511,8 +6552,8 @@ function getStepCompletionThresholds(step = null) {
         50000;
 
       // A raw exact title match is enough on its own; no Google prompt.
-      const rawExactCrMatch = crSearchResults.find((p) => isRawExactMatch(p, activeQuery));
-      if (rawExactCrMatch) {
+      const rawExactCrMatches = crSearchResults.filter((p) => isRawExactMatch(p, activeQuery));
+      if (rawExactCrMatches.length === 1 && crSearchResults.length === 1) {
         finishWithResults([]);
         return;
       }
@@ -6575,7 +6616,7 @@ function getStepCompletionThresholds(step = null) {
       cancelled = true;
       setIsSearchingGoogle(false);
     };
-  }, [activeQuery, searchOrigin, canUseGooglePlacesApi, crPlaces]);
+  }, [activeQuery, searchOrigin, canUseGooglePlacesApi, crPlacesLoaded]);
 
   useEffect(() => {
     
@@ -6762,40 +6803,7 @@ function getStepCompletionThresholds(step = null) {
 
   const searchMarkers = useMemo(() => {
     if (!activeQuery) return [];
-
-    // Add CR places that match the search query (these take priority, include all even out of region)
-    const crSearchMatches = crPlaces.filter(
-      (p) => matchesQuery(p, activeQuery)
-    );
-    
-    // Include Google POIs that are in region, but exclude any that have a matching CR place
-    // Both by googlePlaceId AND by proximity (within 40 meters)
-    const googleResults = googlePois.filter((p) => {
-      if (!paddedRegion || !inRegion(p, paddedRegion)) return false;
-      
-      // Exclude if there's a CR place with the same googlePlaceId
-      if (p.id && crSearchMatches.some(cr => cr.googlePlaceId === p.id)) {
-        return false;
-      }
-      
-      // Exclude if there's a CR place within ~40 meters (same location)
-      // This prevents showing duplicates when the CR place doesn't have googlePlaceId set
-      const PROXIMITY_THRESHOLD = 40; // meters
-      const hasProximitMatch = crSearchMatches.some(cr => {
-        const dx = (cr.latitude - p.latitude) * 111320; // meters per degree latitude
-        const dy = (cr.longitude - p.longitude) * (40075000 * Math.cos((cr.latitude * Math.PI) / 180)) / 360; // meters per degree longitude
-        const distance = Math.sqrt(dx * dx + dy * dy);
-        return distance < PROXIMITY_THRESHOLD;
-      });
-      
-      if (hasProximitMatch) {
-        return false;
-      }
-      
-      return true;
-    });
-    
-    let combined = [...googleResults, ...crSearchMatches];
+    let combined = mergePlaceSearchResults(crPlaces, activeQuery, googlePois);
 
     combined = combined.filter((p) => applyFilters(p, appliedFilters, { allowUnknownGoogle: true }));
 
@@ -6806,7 +6814,7 @@ function getStepCompletionThresholds(step = null) {
     }
 
     return combined;
-  }, [googlePois, crPlaces, paddedRegion, activeQuery, appliedFilters, visitedPlaceIds]);
+  }, [googlePois, crPlaces, activeQuery, appliedFilters, visitedPlaceIds]);
 
   const tomTomMapPlaces = useMemo(() => {
     const visiblePlaces = activeQuery ? searchMarkers : crMarkers;
@@ -6934,7 +6942,7 @@ function getStepCompletionThresholds(step = null) {
 
   useEffect(() => {
     if (!selectedPlace || !userLocation || followUser || activeRide || !capabilities.canCreateRoutes) return;
-    if (routeCoords.length > 1 && isSameRoutePoint(selectedPlace, routeDestination) && isSameRoutePoint(selectedPlace, lastMappedDestination)) return;
+    if (routeCoords.length > 1) return;
     let cancelled = false;
     const scheduledRequestId = routeRequestId.current;
     const timer = setTimeout(() => {
@@ -6985,10 +6993,40 @@ function getStepCompletionThresholds(step = null) {
       if (!mapped || !shouldApply()) return;
       skipNextRebuildRef.current = true;
       insertWaypoint(insertion.waypoint, insertion.index);
-      setShowPlaceRouteActions(true);
     } catch (error) {
       console.warn('[RouteDrag] Unable to update route:', error?.message || error);
       Alert.alert('Unable to edit route', 'The route could not be updated. Please try again.');
+    } finally {
+      routeDragPlanningRef.current = false;
+    }
+  }
+
+  async function addPlaceAsStop(place) {
+    if (!placeRouteActionsReady || followUser || activeRide || followUserStateRef.current || activeRideRef.current || routeDragPlanningRef.current) return;
+    if (!requireAdvancedRoutingAccess('add waypoints and multi-stop routes')) return;
+    const coordinate = normalizeCoord(place);
+    const destination = routeDestination || waypoints[waypoints.length - 1];
+    if (!coordinate || isSameRoutePoint(coordinate, destination) || waypoints.some(point => isSameRoutePoint(point, coordinate))) return;
+
+    const waypoint = { ...coordinate, title: place.title || place.name || 'Dropped pin', source: place.source || 'manual' };
+    const index = routeDestination ? waypoints.length : Math.max(0, waypoints.length - 1);
+    const updatedWaypoints = [...waypoints];
+    updatedWaypoints.splice(index, 0, waypoint);
+    const requestId = ++routeRequestId.current;
+    const selectedId = selectedPlaceId;
+    const shouldApply = () => routeRequestId.current === requestId && !followUserStateRef.current && !activeRideRef.current &&
+      (!routeDragSelectedPlaceRef.current || routeDragSelectedPlaceRef.current === selectedId) && routeDragWaypointsRef.current === waypoints;
+
+    routeDragPlanningRef.current = true;
+    try {
+      const mapped = await buildRoute({ requestId, waypointsOverride: updatedWaypoints, destinationOverride: routeDestination, skipCameraFit: true, shouldApply });
+      if (!mapped || !shouldApply()) return;
+      skipNextRebuildRef.current = true;
+      insertWaypoint(waypoint, index);
+      dismissPlaceCard();
+    } catch (error) {
+      console.warn('[PlaceCard] Unable to add stop:', error?.message || error);
+      Alert.alert('Unable to add stop', 'The route could not be updated. Please try again.');
     } finally {
       routeDragPlanningRef.current = false;
     }
@@ -7006,7 +7044,6 @@ function getStepCompletionThresholds(step = null) {
     }
 
     if (showRouteActions) {
-      setShowPlaceRouteActions(true);
       setSelectedPlaceId(null);
     }
     routeRequestId.current += 1;
@@ -7491,7 +7528,6 @@ function getStepCompletionThresholds(step = null) {
       alternatives[0] = await prepareRoundTripAlternative(alternatives[0]);
       if (requestId !== routeRequestId.current) return;
       applyRoundTripAlternative(alternatives[0], routeSettings);
-      setShowPlaceRouteActions(true);
       setSelectedPlaceId(null);
       setRouteAlternatives(alternatives);
       setRoundTripStart(null);
@@ -8270,16 +8306,7 @@ function getStepCompletionThresholds(step = null) {
         if (!canUseGooglePlacesApi) return;
 
         // Check for CR place at this location (proximity or Google Place ID)
-        const PROXIMITY_THRESHOLD = 40; // meters
-        const crNearby = crPlaces.find(cr => {
-          // Match by Google Place ID
-          if (cr.googlePlaceId && cr.googlePlaceId === poi.id) return true;
-          // Match by proximity
-          const dx = (cr.latitude - poi.latitude) * 111320;
-          const dy = (cr.longitude - poi.longitude) * (40075000 * Math.cos((cr.latitude * Math.PI) / 180)) / 360;
-          const distance = Math.sqrt(dx * dx + dy * dy);
-          return distance < PROXIMITY_THRESHOLD;
-        });
+        const crNearby = findMatchingCoffeeRiderPlace(poi, crPlaces);
         if (crNearby) {
           console.log("[MARKER] Google place matches CR place, opening CR placecard:", crNearby.id);
           setSelectedPlaceId(crNearby.id);
@@ -9569,10 +9596,10 @@ function getStepCompletionThresholds(step = null) {
         </View>
       )}
       
-      {isSearchingGoogle && (
-        <View style={[styles.routeGeneratingIndicator, { top: insets.top + 76 }]} pointerEvents="none" accessibilityRole="progressbar" accessibilityLabel="Searching Google">
+      {(isSearchingGoogle || (activeQuery && searchOrigin && !crPlacesLoaded)) && (
+        <View style={[styles.routeGeneratingIndicator, { top: insets.top + 76 }]} pointerEvents="none" accessibilityRole="progressbar" accessibilityLabel={isSearchingGoogle ? "Searching Google" : "Searching Coffee Rider"}>
           <ActivityIndicator size="small" color="#ffd85c" />
-          <Text style={styles.routeGeneratingText}>Searching Google...</Text>
+          <Text style={styles.routeGeneratingText}>{isSearchingGoogle ? "Searching Google..." : "Searching Coffee Rider..."}</Text>
         </View>
       )}
 
@@ -9734,46 +9761,23 @@ function getStepCompletionThresholds(step = null) {
         />
       )}
 
-      {hasRouteIntent && !selectedPlace && !followUser && !activeRide && !showPlaceRouteActions && canSaveRoute && (
-        <TouchableOpacity
-          style={[styles.saveRouteButton, { bottom: saveButtonBottom }]}
-          onPress={() => setShowSaveRouteModal(true)}
-        >
-          <MaterialCommunityIcons
-            name="map-marker-path"
-            size={22}
-            color={theme.colors.primaryDark}
-          />
-          <Text style={styles.saveRouteButtonText}>Save</Text>
-        </TouchableOpacity>
-      )}
-
-      {routeCoords.length >= 2 && routeMeta && !selectedPlace && !followUser && !activeRide && !showPlaceRouteActions && capabilities.canSaveRoutes && capabilities.canShareRoutes && (
-        <TouchableOpacity
-          style={[styles.inviteRideButton, { bottom: saveButtonBottom }]}
-          onPress={openRideInviteModal}
-          disabled={isStartingActiveRide}
-          accessibilityRole="button"
-          accessibilityLabel="Invite people to join this ride"
-        >
-          <MaterialCommunityIcons name="account-multiple-plus" size={20} color={theme.colors.text} />
-          <Text style={styles.inviteRideButtonText}>Invite</Text>
-        </TouchableOpacity>
-      )}
-
-      {showPlaceRouteActions && hasRouteIntent && !selectedPlace && !followUser && !activeRide && routeCoords.length > 1 && (
+      {hasRouteIntent && !selectedPlace && !followUser && !activeRide && routeCoords.length > 1 && (
         <View style={[styles.placeRouteActions, { bottom: insets.bottom + 64 }]}>
-          <TouchableOpacity style={[styles.placeRouteAction, (!canSaveRoute || !placeRouteActionsReady) && styles.placeRouteActionDisabled]} onPress={() => setShowSaveRouteModal(true)} disabled={!canSaveRoute || !placeRouteActionsReady} accessibilityRole="button" accessibilityLabel="Save route" accessibilityState={{ disabled: !canSaveRoute || !placeRouteActionsReady }}>
+          <TouchableOpacity style={[styles.placeRouteAction, dimensions.width < 500 && styles.compactPlaceRouteAction]} onPress={clearNavigationIntent} accessibilityRole="button" accessibilityLabel="Clear route">
+            <MaterialCommunityIcons name="close-circle-outline" size={20} color={theme.colors.text} />
+            <Text style={[styles.placeRouteActionText, dimensions.width < 500 && styles.compactPlaceRouteActionText]} numberOfLines={2} adjustsFontSizeToFit>Clear</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.placeRouteAction, dimensions.width < 500 && styles.compactPlaceRouteAction, (!canSaveRoute || !placeRouteActionsReady) && styles.placeRouteActionDisabled]} onPress={() => setShowSaveRouteModal(true)} disabled={!canSaveRoute || !placeRouteActionsReady} accessibilityRole="button" accessibilityLabel="Save route" accessibilityState={{ disabled: !canSaveRoute || !placeRouteActionsReady }}>
             <MaterialCommunityIcons name="content-save-outline" size={20} color={theme.colors.text} />
-            <Text style={styles.placeRouteActionText} numberOfLines={1} adjustsFontSizeToFit>Save</Text>
+            <Text style={[styles.placeRouteActionText, dimensions.width < 500 && styles.compactPlaceRouteActionText]} numberOfLines={2} adjustsFontSizeToFit>Save</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={[styles.placeRouteAction, (!user?.uid || !routeMeta || !capabilities.canSaveRoutes || !capabilities.canShareRoutes || isStartingActiveRide || !placeRouteActionsReady) && styles.placeRouteActionDisabled]} onPress={openRideInviteModal} disabled={!user?.uid || !routeMeta || !capabilities.canSaveRoutes || !capabilities.canShareRoutes || isStartingActiveRide || !placeRouteActionsReady} accessibilityRole="button" accessibilityLabel="Invite To Ride" accessibilityState={{ disabled: !user?.uid || !routeMeta || !capabilities.canSaveRoutes || !capabilities.canShareRoutes || isStartingActiveRide || !placeRouteActionsReady }}>
+          <TouchableOpacity style={[styles.placeRouteAction, dimensions.width < 500 && styles.compactPlaceRouteAction, (!user?.uid || !routeMeta || !capabilities.canSaveRoutes || !capabilities.canShareRoutes || isStartingActiveRide || !placeRouteActionsReady) && styles.placeRouteActionDisabled]} onPress={openRideInviteModal} disabled={!user?.uid || !routeMeta || !capabilities.canSaveRoutes || !capabilities.canShareRoutes || isStartingActiveRide || !placeRouteActionsReady} accessibilityRole="button" accessibilityLabel="Invite To Ride" accessibilityState={{ disabled: !user?.uid || !routeMeta || !capabilities.canSaveRoutes || !capabilities.canShareRoutes || isStartingActiveRide || !placeRouteActionsReady }}>
             <MaterialCommunityIcons name="account-multiple-plus" size={20} color={theme.colors.text} />
-            <Text style={styles.placeRouteActionText} numberOfLines={1} adjustsFontSizeToFit>Invite To Ride</Text>
+            <Text style={[styles.placeRouteActionText, dimensions.width < 500 && styles.compactPlaceRouteActionText]} numberOfLines={2} adjustsFontSizeToFit>Invite To Ride</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={[styles.placeRouteAction, (!capabilities.canNavigate || !placeRouteActionsReady) && styles.placeRouteActionDisabled]} onPress={toggleFollowMe} disabled={!capabilities.canNavigate || !placeRouteActionsReady} accessibilityRole="button" accessibilityLabel="Start Ride" accessibilityState={{ disabled: !capabilities.canNavigate || !placeRouteActionsReady }}>
+          <TouchableOpacity style={[styles.placeRouteAction, dimensions.width < 500 && styles.compactPlaceRouteAction, (!capabilities.canNavigate || !placeRouteActionsReady) && styles.placeRouteActionDisabled]} onPress={toggleFollowMe} disabled={!capabilities.canNavigate || !placeRouteActionsReady} accessibilityRole="button" accessibilityLabel="Start Ride" accessibilityState={{ disabled: !capabilities.canNavigate || !placeRouteActionsReady }}>
             <MaterialCommunityIcons name="navigation" size={20} color={theme.colors.text} />
-            <Text style={styles.placeRouteActionText} numberOfLines={1} adjustsFontSizeToFit>Start Ride</Text>
+            <Text style={[styles.placeRouteActionText, dimensions.width < 500 && styles.compactPlaceRouteActionText]} numberOfLines={2} adjustsFontSizeToFit>Start Ride</Text>
           </TouchableOpacity>
         </View>
       )}
@@ -9830,6 +9834,7 @@ function getStepCompletionThresholds(step = null) {
           value={searchInput}
           onChange={setSearchInput}
           onSubmit={(query) => {
+            if (query !== activeQuery || mapRegion !== searchOrigin) setGooglePois([]);
             setActiveQuery(query);
             setSearchOrigin(mapRegion);
           }}
@@ -9850,15 +9855,20 @@ function getStepCompletionThresholds(step = null) {
 
       {selectedPlace && (
         <PlaceCard
+          key={selectedPlace.id}
           place={selectedPlace}
           userLocation={userLocation}
-          hasRoute={routeCoords.length > 0}
+          hasRoute={placeRouteActionsReady && isSameRoutePoint(selectedPlace, routeDestination || waypoints[waypoints.length - 1])}
           routeMeta={routeMeta}
           isLandscape={isLandscape}
           isVisited={visitedPlaceIds.has(selectedPlace?.id)}
           onMarkVisited={markVisited}
           showRideActions={!followUser && !activeRide}
-          routeReady={!isGeneratingRoute && routeCoords.length > 1 && isSameRoutePoint(selectedPlace, routeDestination) && isSameRoutePoint(selectedPlace, lastMappedDestination)}
+          routeReady={placeRouteActionsReady}
+          canAddStop={Boolean(capabilities.canCreateRoutes && normalizeCoord(selectedPlace) && !isSameRoutePoint(selectedPlace, routeDestination || waypoints[waypoints.length - 1]) && !waypoints.some(point => isSameRoutePoint(point, selectedPlace)))}
+          canSaveRoute={Boolean(canSaveRoute)}
+          onAddStop={addPlaceAsStop}
+          onSaveRoute={() => setShowSaveRouteModal(true)}
           canInviteRide={Boolean(user?.uid && routeMeta && capabilities.canSaveRoutes && capabilities.canShareRoutes && !isStartingActiveRide)}
           canStartRide={capabilities.canNavigate === true}
           onInviteRide={openRideInviteModal}
@@ -9898,7 +9908,7 @@ function getStepCompletionThresholds(step = null) {
           }}
           onClearRoute={clearRoute}
           onClose={dismissPlaceCard}
-          onKeepRoute={() => dismissPlaceCard({ keepRoute: true })}
+          onKeepRoute={dismissPlaceCard}
           onNavigate={handleNavigate}
           onPlaceCreated={(newPlace) => {
             // Show feedback
@@ -9955,7 +9965,6 @@ function getStepCompletionThresholds(step = null) {
                   return;
                 }
                 if (pendingMarker) {
-                  setShowPlaceRouteActions(true);
                   setSelectedPlaceId(null);
                   addFromPlace(pendingMarker);
                 }
@@ -9978,7 +9987,6 @@ function getStepCompletionThresholds(step = null) {
               onPress={() => {
                 closeMarkerMenu();
                 if (pendingMarker) {
-                  setShowPlaceRouteActions(true);
                   setSelectedPlaceId(null);
                   applyExplicitStartPoint({
                     latitude: pendingMarker.latitude,
@@ -11322,19 +11330,6 @@ const styles = StyleSheet.create({
     color: theme.colors.text,
   },
 
-  saveRouteButton: {
-    position: "absolute",
-    right: 16,
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderRadius: 24,
-    backgroundColor: theme.colors.accentMid,
-    elevation: 6,
-    zIndex: 2500,
-  },
-
   placeRouteActions: {
     position: "absolute",
     left: 10,
@@ -11364,6 +11359,14 @@ const styles = StyleSheet.create({
     opacity: 0.5,
   },
 
+  compactPlaceRouteAction: {
+    minHeight: 64,
+    paddingHorizontal: 4,
+    paddingVertical: 6,
+    flexDirection: "column",
+    gap: 2,
+  },
+
   placeRouteActionText: {
     fontSize: 14,
     fontWeight: "700",
@@ -11372,33 +11375,9 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
 
-  inviteRideButton: {
-    position: "absolute",
-    left: 16,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderRadius: 24,
-    backgroundColor: theme.colors.primaryLight,
-    borderWidth: 1,
-    borderColor: theme.colors.tabBarInactive,
-    elevation: 6,
-    zIndex: 2500,
-  },
-
-  inviteRideButtonText: {
-    fontSize: 14,
-    fontWeight: "700",
-    color: theme.colors.text,
-  },
-
-  saveRouteButtonText: {
-    marginLeft: 8,
-    fontSize: 14,
-    fontWeight: "600",
-    color: theme.colors.primaryDark,
+  compactPlaceRouteActionText: {
+    fontSize: 12,
+    lineHeight: 14,
   },
 
   waypointPinWrap: {
