@@ -420,7 +420,7 @@ export default function SavedRoutesScreen() {
   const includePublic = filterBy === "all" || filterBy === "public";
   const includeDeleted = filterBy === "deleted";
   const { routes, loading: loadingRoutes } = useSavedRoutes(includePublic, includeDeleted);
-  const { rides, loading: loadingRides } = useSavedRides();
+  const { rides, loading: loadingRides } = useSavedRides(viewMode === "rides");
   const [shareModalVisible, setShareModalVisible] = useState(false);
   const [selectedRoute, setSelectedRoute] = useState(null);
   const [selectedVisibility, setSelectedVisibility] = useState(RIDE_VISIBILITY.PRIVATE);

@@ -4,12 +4,16 @@ import { incMetric } from "@core/utils/devMetrics";
 import { collection, onSnapshot, query, where } from "firebase/firestore";
 import { useContext, useEffect, useState } from "react";
 
-export function useSavedRides() {
+export function useSavedRides(enabled = true) {
   const { user } = useContext(AuthContext);
   const [rides, setRides] = useState([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    if (!enabled) {
+      setLoading(false);
+      return;
+    }
     if (!user) {
       setRides([]);
       setLoading(false);
@@ -17,7 +21,7 @@ export function useSavedRides() {
       return;
     }
 
-    console.log('[useSavedRides] User logged in, initializing ride queries for:', user.uid);
+    setLoading(true);
 
     // Query 1: Old rides from legacy "rides" collection (for backward compatibility)
     const oldRidesQuery = query(
@@ -83,17 +87,6 @@ export function useSavedRides() {
       console.log('[useSavedRides] New rides query returned', snap.docs.length, 'documents from "routes" collection');
       snap.docs.forEach((doc) => {
         const rideData = doc.data();
-        console.log('[useSavedRides] Ride doc:', {
-          id: doc.id,
-          type: rideData.type,
-          deleted: rideData.deleted,
-          name: rideData.name,
-          createdAt: rideData.createdAt,
-          completedAt: rideData.completedAt,
-          polylineLength: rideData.routePolyline?.length || 0,
-          hasPolyline: !!rideData.routePolyline,
-          docSize: new Blob([JSON.stringify(rideData)]).size,
-        });
         ridesMap.set(doc.id, { id: doc.id, ...rideData, _source: "new" });
       });
       newRidesLoaded = true;
@@ -113,7 +106,7 @@ export function useSavedRides() {
       unsubOld();
       unsubNew();
     };
-  }, [user]);
+  }, [user, enabled]);
 
   return { rides, loading };
 }

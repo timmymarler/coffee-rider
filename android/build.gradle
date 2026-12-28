@@ -12,6 +12,8 @@ buildscript {
   }
 }
 
+ext.AsyncStorage_db_size_in_MB = '32'
+
 allprojects {
   repositories {
     google()
